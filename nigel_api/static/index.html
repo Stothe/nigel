@@ -1100,19 +1100,13 @@ async function spellPlay() {
   try {
     const r = await api('POST', '/nigel/speak/play');
     if (r.ok) {
-      // Success: the backend kept the rendered WAVs and reset the job to
-      // "ready" rather than "idle", so leave the button as ▶ Play — a
-      // second click replays the same audio without re-synthesizing.
       statusEl.textContent = 'Done — ' + (r.duration_ms / 1000).toFixed(1) + 's';
-      _spellState = 'ready';
-      _spellSetButton('▶ Play', false);
     } else {
       statusEl.textContent = 'Error: ' + r.error;
-      _spellState = 'idle';
-      _spellSetButton('Prepare', false);
     }
   } catch (e) {
     statusEl.textContent = 'Error: ' + e.message;
+  } finally {
     _spellState = 'idle';
     _spellSetButton('Prepare', false);
   }

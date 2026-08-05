@@ -451,36 +451,8 @@ def _speak_finish(job: dict):
     _speak_job["total"] = 0
 
 
-def _speak_finish_after_success(job: dict):
-    """Handle end-of-job bookkeeping after a FULLY successful play — the
-    only exit path from speak_play() that keeps the rendered WAVs around
-    instead of deleting them, so the same prepared script can be replayed
-    immediately without re-synthesizing.
-
-    If *job* is still the current job, reset its state back to "ready"
-    (leaving chunks/done/total untouched — they're still valid, the audio
-    is still on disk and still fully rendered) rather than resetting to
-    idle and deleting files the way _speak_finish() does. The next
-    speak_prepare() call will clean these WAVs up via
-    _speak_cleanup_job(), same as it already does for any unplayed
-    prepared job — no separate cleanup path is needed.
-
-    If *job* has since been superseded (a new speak_prepare() landed while
-    this one was playing), there is no "ready" state left to restore it
-    to — nothing will ever read or play this job again, and nothing else
-    will ever clean up its files, so they'd leak on disk forever. Clean
-    them up directly here instead, mirroring how speak_synthesize_job()
-    cleans up a superseded job's own renders.
-    """
-    if job is not _speak_job:
-        for wav_path in job["chunks"]:
-            _remove_synth_artifacts(wav_path)
-        return
-    job["state"] = "ready"
-
-
 async def speak_play(esp32) -> dict:
-    """Play the current job's prepared chunks in order.
+    """Play the current job's prepared chunks in order, then clean up.
 
     Requires _speak_job["state"] == "ready" — the /nigel/speak/play endpoint
     is expected to check speak_status() first and reject with 409 before
@@ -494,18 +466,12 @@ async def speak_play(esp32) -> dict:
     sail on into the next one.
 
     Captures the job dict once at the start and operates on it (job["chunks"])
-    for the rest of the function, then hands it to a finish helper at every
+    for the rest of the function, then hands it to _speak_finish() at every
     exit path rather than resetting the _speak_job global directly. If a
     speak_prepare() call lands while this loop is mid-flight, _speak_job gets
     reassigned to a new dict — resetting/cleaning up via the global at that
     point would stomp the NEW job's in-progress state instead of the one that
     actually just finished playing.
-
-    The stop-detected and playback-exception exit paths call _speak_finish()
-    — clean up the WAVs and reset to "idle", as before. The success exit
-    path calls _speak_finish_after_success() instead: it leaves the WAVs on
-    disk and resets state to "ready" (rather than "idle") so the same
-    prepared script can be replayed immediately without re-synthesizing.
     """
     if _speak_job["state"] != "ready":
         return {"ok": False, "error": f"nothing ready to play (state={_speak_job['state']})"}
@@ -526,7 +492,7 @@ async def speak_play(esp32) -> dict:
             return {"ok": False, "error": f"playback failed: {e}"}
 
     duration_ms = (time.time() - t0) * 1000
-    _speak_finish_after_success(job)
+    _speak_finish(job)
     return {"ok": True, "duration_ms": duration_ms}
 
 

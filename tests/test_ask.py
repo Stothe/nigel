@@ -518,19 +518,9 @@ class TestSpeakPlay:
         result = asyncio.run(ask.speak_play(esp32="fake-esp32"))
         assert result == {"ok": False, "error": "nothing ready to play (state=idle)"}
 
-    def test_successful_play_keeps_files_and_resets_to_ready_for_replay(
-        self, monkeypatch, tmp_path
-    ):
-        """New behavior: a fully successful play does NOT delete the WAVs
-        or reset to idle. It resets state to "ready" and leaves
-        chunks/done/total untouched, so clicking Play again immediately
-        replays the same audio without re-synthesizing."""
-        wav_a = tmp_path / "a.wav"
-        wav_b = tmp_path / "b.wav"
-        wav_a.write_bytes(b"fake wav a")
-        wav_b.write_bytes(b"fake wav b")
+    def test_plays_every_chunk_in_order_then_resets_to_idle(self, monkeypatch):
         ask._speak_job = {"state": "ready", "done": 2, "total": 2,
-                          "chunks": [str(wav_a), str(wav_b)], "error": None}
+                          "chunks": ["/tmp/a.wav", "/tmp/b.wav"], "error": None}
 
         played = []
         async def fake_play_wav(esp32, wav_path, **kwargs):
@@ -538,69 +528,22 @@ class TestSpeakPlay:
         monkeypatch.setattr(ask, "play_wav", fake_play_wav)
         monkeypatch.setattr(ask, "playback_generation", lambda: 0)
 
+        removed = []
+        monkeypatch.setattr(ask.os, "remove", lambda p: removed.append(p))
+
         result = asyncio.run(ask.speak_play(esp32="fake-esp32"))
 
-        assert played == [str(wav_a), str(wav_b)]
+        assert played == ["/tmp/a.wav", "/tmp/b.wav"]
         assert result["ok"] is True
         assert result["duration_ms"] >= 0
-
-        assert wav_a.exists(), "successful play must not delete the WAVs"
-        assert wav_b.exists(), "successful play must not delete the WAVs"
-
-        status = ask.speak_status()
-        assert status == {"state": "ready", "done": 2, "total": 2, "error": None}
-
-        # A second play right after should succeed again using the same
-        # files — no re-synthesis needed.
-        played.clear()
-        result2 = asyncio.run(ask.speak_play(esp32="fake-esp32"))
-        assert result2["ok"] is True
-        assert played == [str(wav_a), str(wav_b)]
-
-    def test_successful_but_superseded_play_cleans_up_its_own_files(
-        self, monkeypatch, tmp_path
-    ):
-        """job1 finishes playing successfully, but a job2 prepare landed
-        during playback. job1's WAVs are now orphaned — nothing will ever
-        play or clean them up via the normal "ready" -> next-prepare path,
-        since _speak_job no longer points at job1 — so the success path
-        must clean them up itself rather than leaking them. job2's status
-        must be left completely untouched."""
-        job1_wav = tmp_path / "job1_chunk.wav"
-        job1_wav.write_bytes(b"fake wav data")
-        ask._speak_job = {"state": "ready", "done": 1, "total": 1,
-                          "chunks": [str(job1_wav)], "error": None}
-        monkeypatch.setattr(ask, "playback_generation", lambda: 0)
-
-        gate = asyncio.Event()
-        async def fake_play_wav(esp32, wav_path, **kwargs):
-            await gate.wait()
-        monkeypatch.setattr(ask, "play_wav", fake_play_wav)
-
-        async def scenario():
-            play_task = asyncio.create_task(ask.speak_play(esp32="fake-esp32"))
-            await asyncio.sleep(0)  # let play_task start and block in play_wav
-
-            # A new prepare() lands while job1 is still mid-playback.
-            _, job2 = ask.speak_prepare("New job while playing.")
-
-            gate.set()  # let the stalled playback finish
-            result = await play_task
-            return result, job2
-
-        result, job2 = asyncio.run(scenario())
-
-        assert result["ok"] is True
-        assert not job1_wav.exists(), \
-            "job1's own WAV is orphaned once superseded and must be cleaned up"
-
-        # job2 must be left exactly as speak_prepare() set it.
-        assert job2["state"] == "synthesizing"
-        assert job2["done"] == 0
-        assert job2["total"] == 1
-        assert ask.speak_status() == {
-            "state": "synthesizing", "done": 0, "total": 1, "error": None,
+        # Each chunk's .wav plus its two nigel-voice sidecar files
+        # (.tts.wav, .prompt.txt) must all be removed — see
+        # TestSpeakCleanupJob for a focused test of this behavior.
+        assert set(removed) == {
+            "/tmp/a.wav", "/tmp/a.tts.wav", "/tmp/a.prompt.txt",
+            "/tmp/b.wav", "/tmp/b.tts.wav", "/tmp/b.prompt.txt",
         }
+        assert ask.speak_status()["state"] == "idle"
 
     def test_stop_mid_sequence_aborts_remaining_chunks(self, monkeypatch):
         """A /nigel/audio/stop bumping the generation counter between chunks

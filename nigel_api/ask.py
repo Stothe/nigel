@@ -472,6 +472,13 @@ async def speak_play(esp32) -> dict:
     reassigned to a new dict — resetting/cleaning up via the global at that
     point would stomp the NEW job's in-progress state instead of the one that
     actually just finished playing.
+
+    Every chunk but the last plays with quick=True: play_wav()'s default
+    quick=False adds a 1.5s settle pause after the audio finishes, meant for
+    winding down after a single complete utterance. Paying that between
+    every sentence of the same script stacked into a multi-second gap the
+    listener has no reason to sit through — only the final chunk needs the
+    settle, since that's the one after which Nigel is actually done talking.
     """
     if _speak_job["state"] != "ready":
         return {"ok": False, "error": f"nothing ready to play (state={_speak_job['state']})"}
@@ -479,13 +486,14 @@ async def speak_play(esp32) -> dict:
     job = _speak_job
     t0 = time.time()
     generation = playback_generation()
+    last_index = len(job["chunks"]) - 1
 
-    for wav_path in job["chunks"]:
+    for i, wav_path in enumerate(job["chunks"]):
         if playback_generation() != generation:
             _speak_finish(job)
             return {"ok": False, "error": "stopped"}
         try:
-            await play_wav(esp32, wav_path)
+            await play_wav(esp32, wav_path, quick=(i < last_index))
         except Exception as e:
             logger.exception("speak_play: playback failed")
             _speak_finish(job)

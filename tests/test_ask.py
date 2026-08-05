@@ -545,6 +545,30 @@ class TestSpeakPlay:
         }
         assert ask.speak_status()["state"] == "idle"
 
+    def test_only_the_final_chunk_pays_the_settle_pause(self, monkeypatch):
+        """play_wav()'s default quick=False adds a 1.5s post-roll sleep —
+        paying that between every sentence of the same script is exactly
+        the "nearly 5 second gap between sentences" bug this guards
+        against. Only the last chunk should play without quick=True."""
+        ask._speak_job = {"state": "ready", "done": 3, "total": 3,
+                          "chunks": ["/tmp/a.wav", "/tmp/b.wav", "/tmp/c.wav"],
+                          "error": None}
+
+        calls = []
+        async def fake_play_wav(esp32, wav_path, **kwargs):
+            calls.append((wav_path, kwargs.get("quick", False)))
+        monkeypatch.setattr(ask, "play_wav", fake_play_wav)
+        monkeypatch.setattr(ask, "playback_generation", lambda: 0)
+        monkeypatch.setattr(ask.os, "remove", lambda p: None)
+
+        asyncio.run(ask.speak_play(esp32="fake-esp32"))
+
+        assert calls == [
+            ("/tmp/a.wav", True),
+            ("/tmp/b.wav", True),
+            ("/tmp/c.wav", False),
+        ]
+
     def test_stop_mid_sequence_aborts_remaining_chunks(self, monkeypatch):
         """A /nigel/audio/stop bumping the generation counter between chunks
         must stop the loop, not just the one clip that was interrupted."""

@@ -6,7 +6,8 @@ body movement — all driven by a local three-tier response system with real-tim
 
 > **New here?** Start with **[HOW-IT-WORKS.md](HOW-IT-WORKS.md)** — the full technical
 > deep dive: hardware, wake word, dispatch chain, the beak-sync design, and the war
-> stories behind them.
+> stories behind them. Quick answers in the **[FAQ](FAQ.md)**; a map of all the docs
+> in **[docs/README.md](docs/README.md)**.
 
 **What this repo is:** a published snapshot of the code literally running my bird.
 It assumes my machines, my paths, and my bar. It is not (yet) a kit — genericizing

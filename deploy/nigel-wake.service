@@ -1,0 +1,34 @@
+[Unit]
+Description=Nigel wake word listener (sherpa-onnx KWS, hey nigel)
+After=network-online.target sound.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# No User=/Group= here: this is a *user* unit (systemctl --user) and already
+# runs as steve. User= in a user unit fails with status=216/GROUP on current
+# systemd — that bug shipped in the original July version of this file.
+ExecStart=/home/steve/.local/bin/nigel_wake
+WorkingDirectory=/home/steve
+Restart=on-failure
+RestartSec=5
+Environment=PATH=/home/steve/.local/bin:/home/steve/wake_venv/bin:/usr/local/bin:/usr/bin:/bin
+# The Deepgram key is NOT set here — this file is in git. nigel_wake reads it
+# from the environment, then falls back to ~/.hermes/.env, which is not
+# tracked. Use a drop-in if you would rather set it per-unit:
+#   systemctl --user edit nigel-wake
+#   [Service]
+#   Environment=DEEPGRAM_KEY=<key>
+# Drop-ins live in ~/.config/systemd/user/nigel-wake.service.d/ and stay out
+# of the repo.
+# Sherpa-onnx KWS models live at ~/.nigel_cache/sherpa-kws/ (override with
+# SHERPA_KWS_DIR). Expected files: encoder.onnx, decoder.onnx, joiner.onnx,
+# tokens.txt, keywords.txt. No account or access key required — use the free
+# pre-trained gigaspeech 3.3M model from the sherpa-onnx releases.
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=PULSE_SERVER=unix:/run/user/1000/pulse/native
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""Capture one continuous cam run and its index edge trace.
+
+Protocol, from docs/superpowers/specs/2026-08-01-body-gesture-fidelity-design.md:
+
+    limit:reset  →  body:run:<dir>:100:<ms>  →  wait  →  limit:trace
+
+NO HOMING ANYWHERE. `limit:home` is the behaviour under test, so it cannot also
+appear in the instrument that tests it. This is the single rule most likely to
+be "helpfully" violated by someone tidying this script later.
+
+Start the camera before running this, stop it after. The video and this manifest
+are compared by DURATION, not by timestamp — the video yields seconds per
+revolution, the trace yields seconds per closure, and their ratio is the answer.
+Nothing here needs to be synchronised to the footage, which is why no LED, beep,
+or homing marker appears in the protocol.
+
+PARK THE DAEMON FIRST: `bin/nigelctl mode awake`. An idle-mode daemon issues its
+own body commands and will silently corrupt the take.
+
+Usage:
+    camtrace [--host esp-2.local] [--pwm 100] [--revolutions 3]
+             [--direction forward|backward] [--out take.json] [--dry-run]
+"""
+
+import argparse
+import json
+import os
+import socket
+import sys
+import time
+
+sys.path.insert(0, __file__.rsplit("/bin/", 1)[0])
+
+from nigel_api.bodycam import period_for  # noqa: E402
+from nigel_api.esp32 import _read_response  # noqa: E402
+from nigel_api.tracelog import (  # noqa: E402
+    classify_intervals,
+    closures,
+    edges_per_closure,
+    intervals_s,
+    parse_trace,
+)
+
+# Bench board by default, overridable with NIGEL_ESP32_HOST so one export
+# covers every bench tool at once. That override is the supported way to run
+# against the production bird while the bench bird is out of service:
+#
+#     export NIGEL_ESP32_HOST=esp-1.local
+#
+# See AGENTS.md "Testing against the production bird".
+HOST = os.environ.get("NIGEL_ESP32_HOST", "esp-2.local")
+PORT = 5000
+
+DRY_TRACE = ("OK: trace n=6 of 6 +0:0 +3000:1 "
+             "+2697000:0 +3000:1 +2697000:0 +3000:1")
+
+
+def build_manifest(reply, pwm, direction, run_ms):
+    """Everything derivable from one trace reply, with a usability verdict.
+
+    `usable` fails on two conditions, for different reasons.
+
+    OVERFLOW is never recoverable by cleverness: the ring discards its OLDEST
+    entries, so an overflowed trace has already lost the start of the run and
+    nothing in the surviving data says how much.
+
+    FEWER THAN THREE CLOSURES is a subtler bar, and two is deliberately not
+    enough. Two closures yield one interval, which is sufficient to compute a
+    ratio and therefore to print a confident-looking verdict — but a single
+    interval cannot be checked for regularity, so `classify_intervals` correctly
+    returns "insufficient" and there is no way to tell an evenly spaced switch
+    from an unevenly spaced one. That distinction is the finding that routes the
+    whole project, so a take that cannot support it is not a take.
+    """
+    trace = parse_trace(reply)
+    closure_us = closures(trace["edges"])
+    gaps = intervals_s(closure_us)
+    return {
+        "pwm": pwm,
+        "direction": direction,
+        "run_ms": run_ms,
+        "trace_reply": reply,
+        "kept": trace["kept"],
+        "total": trace["total"],
+        "overflowed": trace["overflowed"],
+        "usable": not trace["overflowed"] and len(closure_us) >= 3,
+        "closures_us": closure_us,
+        "intervals_s": gaps,
+        "edges_per_closure": edges_per_closure(trace["edges"]),
+        "classification": classify_intervals(gaps),
+    }
+
+
+class Bird:
+    """One persistent connection for the whole take.
+
+    Reply reading is delegated to nigel_api.esp32 rather than reimplemented.
+    The first version of this class did reimplement it, and lost the one detail
+    that matters: the firmware greets every accepted client with a banner line.
+    Nothing consumed it, so `limit:reset` returned the banner and every reply
+    after that was one behind — `limit:trace` handed back `body:run`'s reply and
+    the take died in parse_trace. That is the same desync esp32.py:33 already
+    documents having fixed once, so the fix is to share that code, not to copy
+    the banner skip into a third place.
+    """
+
+    def __init__(self, host, port=PORT):
+        self.sock = socket.create_connection((host, port), timeout=10)
+        self.buf = bytearray()
+
+    def cmd(self, text):
+        self.sock.sendall((text + "\n").encode())
+        return _read_response(self.sock, self.buf)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--host", default=HOST)
+    ap.add_argument("--pwm", type=int, default=100)
+    ap.add_argument("--revolutions", type=float, default=3.0)
+    ap.add_argument("--direction", default="forward",
+                    choices=("forward", "backward"))
+    ap.add_argument("--out", default="cam_take.json")
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+
+    run_ms = int(round(args.revolutions
+                       * period_for(args.direction, args.pwm) * 1000))
+
+    if args.dry_run:
+        manifest = build_manifest(DRY_TRACE, args.pwm, args.direction, run_ms)
+        manifest["dry_run"] = True
+    else:
+        bird = Bird(args.host)
+        print("Roll camera now. Starting in 3s ...")
+        time.sleep(3)
+        bird.cmd("limit:reset")
+        print(f"  {args.direction} at pwm {args.pwm} for {run_ms}ms "
+              f"({args.revolutions} revolutions)")
+        bird.cmd(f"body:run:{args.direction}:{args.pwm}:{run_ms}")
+        time.sleep(run_ms / 1000 + 1.0)
+        reply = bird.cmd("limit:trace")
+        manifest = build_manifest(reply, args.pwm, args.direction, run_ms)
+        manifest["dry_run"] = False
+
+    with open(args.out, "w") as fh:
+        json.dump(manifest, fh, indent=2)
+
+    print(f"\nwrote {args.out}")
+    print(f"  closures:  {len(manifest['closures_us'])}")
+    print(f"  intervals: {[round(g, 3) for g in manifest['intervals_s']]}")
+    print(f"  rhythm:    {manifest['classification']}")
+    print(f"  edges/closure: {manifest['edges_per_closure']:.1f} "
+          f"({'chatter' if manifest['edges_per_closure'] > 2.5 else 'clean'})")
+    # Both failure modes must reach the exit code, not just the manifest. The
+    # person reading this is standing at a tripod deciding whether to re-shoot,
+    # and a silent 0 is indistinguishable from a good take — to them and to any
+    # script checking $?.
+    if manifest["overflowed"]:
+        print("\n  TRACE OVERFLOWED — the ring holds 64 edges and dropped the "
+              "oldest.\n  Re-run with fewer --revolutions.")
+        return 1
+    if not manifest["usable"]:
+        print(f"\n  UNUSABLE TAKE — only {len(manifest['closures_us'])} "
+              "closure(s) recorded, three are needed.\n"
+              "  Two closures give a single interval: enough to compute a "
+              "ratio, not enough to\n  show whether the spacing is even — "
+              "which is the whole question.\n"
+              "  Check the daemon is parked (bin/nigelctl mode awake) and that "
+              "the motor turned.")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

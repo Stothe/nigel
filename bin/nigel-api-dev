@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# Launch the Nigel API in dev mode on the Mac.
+#
+# Runs the same code as production (nigel_api.main:app) — only the runtime
+# environment differs (Mac vs Dell). On macOS:
+#   - Beak sync runs here too (ESP32 beak timeline) — set NIGEL_BEAK_SYNC=0 to skip
+#   - /nigel/ask returns a stub (ask-bird is Dell-only)
+#   - ESP32 commands fail soft when no ESP32 is reachable
+#   - Audio plays through macOS system default output (or NIGEL_AUDIO_DEVICE)
+#
+# Overrides via env vars:
+#   NIGEL_ESP32_HOST    — ESP32 IP or mDNS hostname
+#                         (default: esp-2.local on macOS = bench board,
+#                          esp-1.local on Linux = production bird)
+#   NIGEL_ESP32_PORT    — ESP32 TCP port     (default: 5000)
+#   NIGEL_AUDIO_PLAYER  — audio player cmd   (default: afplay on darwin, paplay elsewhere)
+#   NIGEL_AUDIO_DEVICE  — macOS output device name (requires SwitchAudioSource)
+#   NIGEL_BEAK_SYNC     — 0 to disable beak sync (default: on)
+#   NIGEL_BEAK_LEAD_MS  — audio startup latency compensation, ms (default: 0;
+#                         raise if the beak leads the audio, lower if it trails)
+#   NIGEL_FORCE_PROD_ESP32 — suppress prod-bird warning when NIGEL_ESP32_HOST points at the Dell
+#   NIGEL_API_HOST      — listen address     (default: 127.0.0.1)
+#   NIGEL_API_PORT      — listen port        (default: 8501)
+#
+# Usage:
+#   ./bin/nigel-api-dev
+#   NIGEL_ESP32_HOST=10.0.0.42 ./bin/nigel-api-dev
+#   NIGEL_AUDIO_DEVICE="MacBook Pro Speakers" ./bin/nigel-api-dev
+
+set -euo pipefail
+
+# Default ESP32 host by platform:
+#   - macOS: bench board (esp-2.local via mDNS)
+#   - Linux: Dell production bird (esp-1.local via mDNS)
+# This prevents accidentally driving the prod bird's motors while developing
+# on the Mac. Override with NIGEL_ESP32_HOST=<ip-or-hostname> for ad-hoc cases.
+#
+# The boards swapped roles on 2026-08-01 and kept their hostnames: the old
+# bench board (esp-1) was promoted into the production bird, and esp-2 came
+# back to the bench. The number does not tell you the role — this map does.
+if [ -z "${NIGEL_ESP32_HOST:-}" ]; then
+    if [ "$(uname -s)" = "Darwin" ]; then
+        # esp-2 is the lab board. esp-1 moved into the production bird, so it
+        # must NOT be the default here — a stray Play from the bench would
+        # drive the live bird. If no lab board is connected yet this simply
+        # fails to resolve, which is the safe outcome.
+        NIGEL_ESP32_HOST="esp-2.local"
+    else
+        # On the Dell, the bird to drive is the production board. Match
+        # deploy/nigel-api.service, which pins the same hostname — an IP here
+        # went stale the moment the boards swapped.
+        NIGEL_ESP32_HOST="esp-1.local"
+    fi
+fi
+: "${NIGEL_ESP32_PORT:=5000}"
+: "${NIGEL_AUDIO_PLAYER:=}"
+# Audio output device: left unset by default, so playback uses whatever the
+# system default already is and nothing gets switched out from under you.
+# Previously this forced macOS output to the BT adapter (UGREEN-CM309) on every
+# launch, which is no longer wanted on the dev bench.
+# Set NIGEL_AUDIO_DEVICE explicitly to route somewhere specific on macOS
+# (requires: brew install switchaudio-osx).
+: "${NIGEL_API_HOST:=127.0.0.1}"
+: "${NIGEL_API_PORT:=8501}"
+
+# Auto-detect audio player by platform if not set
+if [ -z "${NIGEL_AUDIO_PLAYER}" ]; then
+    if [ "$(uname -s)" = "Darwin" ]; then
+        NIGEL_AUDIO_PLAYER="afplay"
+    else
+        NIGEL_AUDIO_PLAYER="paplay"
+    fi
+fi
+
+export NIGEL_ESP32_HOST
+export NIGEL_ESP32_PORT
+export NIGEL_AUDIO_PLAYER
+export NIGEL_AUDIO_DEVICE
+
+cd "$(dirname "$0")/.."
+
+# Safety check: warn loudly if NIGEL_ESP32_HOST points at the production
+# bird — board esp-1 at 10.0.0.137, or the Dell itself. This is the bird
+# Steve's guests see — accidentally driving its motors from the Mac dev
+# API is a real footgun. Override with NIGEL_FORCE_PROD_ESP32=1 to suppress.
+#
+# The roles inverted on 2026-08-01: esp-1 was promoted from bench to
+# production and esp-2 came back to the bench, both keeping their hostnames.
+# The DHCP leases are MAC-keyed, so the IPs followed the boards too:
+# 10.0.0.137 is now PROD and 10.0.0.92 is now the bench. Both hostname and
+# IP are listed because the lease has moved before and mDNS is the only
+# thing that has stayed reliable.
+if [ "$(uname -s)" = "Darwin" ] && [ -z "${NIGEL_FORCE_PROD_ESP32:-}" ]; then
+    case "${NIGEL_ESP32_HOST}" in
+        nigel.local|nigel|esp-1.local|esp-1|10.0.0.137)
+            echo "" >&2
+            echo "╔══════════════════════════════════════════════════════════════════╗" >&2
+            echo "║  WARNING: NIGEL_ESP32_HOST=${NIGEL_ESP32_HOST} points at the Dell   ║" >&2
+            echo "║  PRODUCTION bird. Motor commands will drive the live bird.      ║" >&2
+            echo "║  Override with NIGEL_FORCE_PROD_ESP32=1 if you really mean it.  ║" >&2
+            echo "╚══════════════════════════════════════════════════════════════════╝" >&2
+            echo "" >&2
+            ;;
+    esac
+fi
+
+# Sync the bin/ scripts into ~/.local/bin/ so paths like
+# ~/.local/bin/nigel_body_anim.py and ~/.local/bin/refresh_nigel_pool.py
+# resolve to the freshest repo versions.
+# This is a one-shot rsync — skipped if ~/.local/bin/ is absent.
+#
+# Whitelist: only scripts the dev API actually invokes via ~/.local/bin/.
+# Each entry is a path relative to ./bin/ and MUST exist in ./bin/ —
+# rsync --files-from ERRORS OUT on a missing source and abandons the rest of
+# the transfer. Dell-only files that live in ~/.local/bin/ on the Dell but not
+# in bin/ (nigel_motor_ui.py, etc.) are intentionally excluded.
+#
+# format_db_recipe used to be on that Dell-only list and was LOST, which took
+# tier 3a down with it — a database hit had nothing to format it. It lives in
+# bin/ now and is synced like everything else.
+#
+# That failure mode is not hypothetical: this list carried nigel_beak_blink.py,
+# nigel_idle and nigel_annoying for weeks after those scripts were deleted from
+# the repo, and the `2>/dev/null || true` that used to wrap this call swallowed
+# the resulting exit 23. Nine of the twelve entries silently stopped syncing,
+# so ~/.local/bin/ served stale copies of nigel_wake and friends.
+# Hence the pre-flight check below — a missing entry is now loud and the sync
+# still delivers everything else.
+LOCAL_BIN="${HOME}/.local/bin"
+if [ -d "$LOCAL_BIN" ]; then
+    SYNC_LIST=$(cat <<'WHITELIST' | grep -v '^[[:space:]]*$'
+nigel_body_anim.py
+format_db_recipe
+nigel_wake
+nigel_wake_rustpotter.py
+refresh_nigel_pool.py
+speak-pi
+beakplay
+nigel-voice
+ask-bird
+WHITELIST
+)
+    SYNC_PRESENT=""
+    SYNC_MISSING=""
+    while IFS= read -r _entry; do
+        if [ -e "./bin/${_entry}" ]; then
+            SYNC_PRESENT="${SYNC_PRESENT}${_entry}"$'\n'
+        else
+            SYNC_MISSING="${SYNC_MISSING}  ${_entry}"$'\n'
+        fi
+    done <<< "$SYNC_LIST"
+
+    if [ -n "$SYNC_MISSING" ]; then
+        echo "WARNING: whitelist entries missing from ./bin/ — not synced to ${LOCAL_BIN}:" >&2
+        printf '%s' "$SYNC_MISSING" >&2
+        echo "  (remove them from the whitelist in $0, or restore the files)" >&2
+    fi
+
+    if [ -n "$SYNC_PRESENT" ]; then
+        if ! printf '%s' "$SYNC_PRESENT" \
+             | rsync -a --update --files-from=- ./bin/ "$LOCAL_BIN/" >/dev/null; then
+            echo "WARNING: rsync to ${LOCAL_BIN} failed — it may hold stale scripts." >&2
+        fi
+    fi
+fi
+
+echo "Nigel API dev mode -- ESP32 at ${NIGEL_ESP32_HOST}:${NIGEL_ESP32_PORT}"
+echo "Audio: ${NIGEL_AUDIO_PLAYER}${NIGEL_AUDIO_DEVICE:+ → ${NIGEL_AUDIO_DEVICE}}"
+echo "Beak sync: $([ "${NIGEL_BEAK_SYNC:-1}" = "0" ] && echo "off (NIGEL_BEAK_SYNC=0)" || echo "on (ESP32 beak timeline)")"
+echo "Listening on ${NIGEL_API_HOST}:${NIGEL_API_PORT}"
+echo "Dashboard: http://localhost:${NIGEL_API_PORT}/nigel/ui/"
+
+VENV_PYTHON="$(dirname "$0")/../.venv-dev/bin/python3"
+if [ ! -x "$VENV_PYTHON" ]; then
+    echo "ERROR: .venv-dev not found. Run: python3.14 -m venv .venv-dev && .venv-dev/bin/pip install uvicorn fastapi pydantic" >&2
+    exit 1
+fi
+exec "$VENV_PYTHON" -m uvicorn nigel_api.main:app \
+    --host "${NIGEL_API_HOST}" \
+    --port "${NIGEL_API_PORT}" \
+    --reload \
+    --reload-dir nigel_api

@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Wrapper to run nigel_wake.py with the wake_venv Python
+exec /home/steve/wake_venv/bin/python3 /home/steve/.local/bin/nigel_wake.py "$@"

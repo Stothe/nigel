@@ -1,0 +1,29 @@
+{
+  "pwm": 100,
+  "direction": "backward",
+  "run_ms": 49469,
+  "trace_reply": "OK: trace n=16 of 16 +0:0 +100688:0 +14:1 +8524054:0 +52:0 +108743:1 +8485346:0 +104887:1 +8387228:0 +103254:1 +8481753:0 +108345:1 +8428478:0 +110467:0 +3:0 +3:1",
+  "kept": 16,
+  "total": 16,
+  "overflowed": false,
+  "usable": true,
+  "closures_us": [
+    0,
+    8624756,
+    17218897,
+    25711012,
+    34296019,
+    42832842
+  ],
+  "intervals_s": [
+    8.624756,
+    8.594141,
+    8.492115,
+    8.585007,
+    8.536823
+  ],
+  "edges_per_closure": 2.6666666666666665,
+  "classification": "uniform",
+  "dry_run": false,
+  "note": "Derived fields regenerated 2026-08-01 after the COALESCE_US fix; trace_reply is the verbatim original."
+}

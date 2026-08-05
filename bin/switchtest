@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Monitored switch test for the dev bird.
+
+Holds the ESP32 serial port exclusively, sends the measured test protocol
+from docs/electronics/SWITCHES_AND_MOTION_PRIMITIVES.md, and prints every
+line the firmware emits, tagged by phase.
+"""
+import os
+import sys
+import time
+import serial
+
+# Set MOTOR_PORT to force a specific port (same env var motortest uses)
+CANDIDATES = (
+    [os.environ["MOTOR_PORT"]]
+    if os.environ.get("MOTOR_PORT")
+    else [
+        "/dev/cu.usbserial-110",
+        "/dev/cu.usbserial-210",
+        "/dev/cu.usbmodemABC1234567892",
+    ]
+)
+BAUD = 115200
+
+
+def open_port():
+    for port in CANDIDATES:
+        try:
+            s = serial.Serial(port, BAUD, timeout=0.2)
+        except (OSError, serial.SerialException) as e:
+            print(f"[open] {port}: {e}")
+            continue
+        print(f"[open] {port} opened, waiting for boot (port-open resets ESP32)...")
+        # Drain boot output
+        deadline = time.time() + 4.0
+        got = False
+        while time.time() < deadline:
+            line = s.readline().decode(errors="replace").strip()
+            if line:
+                got = True
+                print(f"  [boot] {line}")
+        # Probe with a status command
+        s.reset_input_buffer()
+        s.write(b"eye:status\n")
+        probe = drain(s, 1.5, "probe")
+        if probe or got:
+            return s
+        print(f"[open] {port}: no response to eye:status, trying next")
+        s.close()
+    print("FATAL: no responsive ESP32 found")
+    sys.exit(1)
+
+
+def drain(s, seconds, tag):
+    lines = []
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        line = s.readline().decode(errors="replace").strip()
+        if line:
+            lines.append(line)
+            print(f"  [{tag}] {line}")
+    return lines
+
+
+def cmd(s, command, wait, tag):
+    print(f"\n>>> {command}")
+    s.write((command + "\n").encode())
+    return drain(s, wait, tag)
+
+
+def main():
+    s = open_port()
+
+    print("\n===== PHASE 0: baseline =====")
+    cmd(s, "eye:status", 1.0, "base")
+    cmd(s, "limit:status", 1.0, "base")
+
+    print("\n===== PHASE 1: lift blink PWM cap (post-boot) =====")
+    cmd(s, "eye:blink:1:180", 8.0, "cap")  # firmware timeout is 6s; wait it out
+    cmd(s, "eye:status", 1.0, "cap")
+
+    print("\n===== PHASE 2: blink test at 255 (eye switches 32/25) =====")
+    cmd(s, "eye:blink:3:255", 10.0, "blink")
+    cmd(s, "eye:status", 1.0, "blink")
+
+    print("\n===== PHASE 3: park open (close -> open) =====")
+    cmd(s, "eye:close", 7.0, "park")
+    cmd(s, "eye:open", 7.0, "park")
+    cmd(s, "eye:status", 1.0, "park")
+
+    print("\n===== PHASE 4: body limit switch (GPIO 33), both directions =====")
+    cmd(s, "limit:status", 1.0, "body")
+    cmd(s, "body:run:forward:255:6000", 8.0, "body-fwd")
+    cmd(s, "limit:status", 1.0, "body")
+    cmd(s, "body:run:backward:255:6000", 8.0, "body-bwd")
+    cmd(s, "limit:status", 1.0, "body")
+
+    print("\n===== PHASE 5: final state =====")
+    cmd(s, "eye:status", 1.0, "final")
+    cmd(s, "limit:status", 1.0, "final")
+
+    s.close()
+    print("\n[done] port released")
+
+
+if __name__ == "__main__":
+    main()

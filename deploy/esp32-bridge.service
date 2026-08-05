@@ -1,0 +1,18 @@
+# Nigel ESP32 USB serial bridge — user unit.
+# Install: cp deploy/esp32-bridge.service ~/.config/systemd/user/ &&
+#          systemctl --user daemon-reload && systemctl --user enable --now esp32-bridge
+# Requires deploy/99-nigel-esp32.rules for the /dev/nigel-esp32 symlink.
+
+[Unit]
+Description=Nigel ESP32 USB serial bridge — TCP 127.0.0.1:5000 ↔ /dev/nigel-esp32
+# nigel-api tolerates bridge restarts (per-command TCP connections), but
+# start first so a cold boot comes up in order.
+Before=nigel-api.service
+
+[Service]
+ExecStart=/usr/bin/python3 %h/nigel-ask-bird/bin/esp32_serial_bridge.py --device /dev/nigel-esp32
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

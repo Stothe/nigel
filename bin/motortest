@@ -1,0 +1,62 @@
+#!/bin/bash
+# Test ESP32 motors via USB serial — no Python deps needed
+# Usage: bin/motortest <motor> <direction> [speed] [duration]
+#   motor:     1 (body) or 2 (beak)
+#   direction: forward, backward, stop
+#   speed:     0-255 (default 255)
+#   duration:  seconds before auto-stop (default 0 = no auto-stop)
+#
+# Examples:
+#   bin/motortest 1 forward        # body forward, full speed
+#   bin/motortest 2 backward 128   # beak backward, half speed
+#   bin/motortest 1 forward 255 3  # body forward 3s then stop
+
+PORT="${MOTOR_PORT:-/dev/cu.usbserial-110}"
+BAUD=115200
+
+if [ $# -lt 2 ]; then
+    echo "Usage: $(basename "$0") <motor> <direction> [speed] [duration]"
+    echo "  motor:     1 (body) or 2 (beak)"
+    echo "  direction: forward, backward, stop"
+    echo "  speed:     0-255 (default 255)"
+    echo "  duration:  seconds before auto-stop (default 0)"
+    echo ""
+    echo "Set MOTOR_PORT env var to use a different port (default: $PORT)"
+    exit 1
+fi
+
+MOTOR="$1"
+DIR="$2"
+SPEED="${3:-255}"
+DURATION="${4:-0}"
+
+# Validate
+if [ "$MOTOR" != "1" ] && [ "$MOTOR" != "2" ]; then
+    echo "Error: motor must be 1 or 2"
+    exit 1
+fi
+case "$DIR" in
+    forward|backward|stop) ;;
+    *) echo "Error: direction must be forward, backward, or stop"; exit 1 ;;
+esac
+if [ "$SPEED" -lt 0 ] || [ "$SPEED" -gt 255 ]; then
+    echo "Error: speed must be 0-255"
+    exit 1
+fi
+
+# Configure serial port
+stty -f "$PORT" "$BAUD" cs8 -cstopb -parenb raw -echo 2>/dev/null || {
+    echo "Error: can't open $PORT — is the ESP32 connected?"
+    exit 1
+}
+
+CMD="motor${MOTOR}:${DIR}:${SPEED}"
+echo "$CMD" > "$PORT"
+echo "→ $CMD"
+
+if [ "$DURATION" -gt 0 ]; then
+    echo "  (running for ${DURATION}s...)"
+    sleep "$DURATION"
+    echo "motor${MOTOR}:stop" > "$PORT"
+    echo "→ motor${MOTOR}:stop"
+fi

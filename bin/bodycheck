@@ -1,0 +1,495 @@
+#!/usr/bin/env python3
+"""Headless body-motion repeatability harness.
+
+Answers "are the body movements off today?" with a number instead of a hunch.
+Everything is timed by the ESP32's own clock (`home_ms`), so no result here
+depends on network jitter or host scheduling.
+
+    bin/bodycheck                      # quick pass, ~2 min
+    bin/bodycheck --full               # whole matrix, ~15 min
+    bin/bodycheck --json report.json   # machine-readable alongside the table
+
+Layer 1 re-verifies the primitive: period table, homing robustness, park
+repeatability. Layer 2 drives the REAL daemon gesture path and measures where
+the cam actually lands. A layer-1 pass with a layer-2 fail localises the fault
+immediately.
+
+Blind spot worth knowing before reading a green run: homing measures where a
+gesture ENDED, not the path it took. A gesture can traverse wrongly and still
+land correctly. Closing that gap needs the video phase.
+
+Baselines: docs/electronics/BODY_CAM_CALIBRATION.md
+Design:    docs/superpowers/specs/2026-07-31-body-motion-repeatability-design.md
+"""
+import argparse
+import asyncio
+import json
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from nigel_api import bodycam, bodycheck  # noqa: E402
+from nigel_api import esp32 as esp32_mod  # noqa: E402
+from nigel_api.daemon_manager import DaemonManager  # noqa: E402
+
+# Provisional, at roughly 2x the documented sd. The first --full run on esp-1
+# is what sets these properly; they are written into every report so a later run
+# is compared against the bands that were in force when it was taken.
+BANDS = {
+    # The table is a cold-bird snapshot (2026-07-26), not a live spec, and since
+    # the daemon measures its own period at startup this check no longer gates
+    # correctness — it asks "does the table still roughly describe this bird?".
+    # Banding it at 1% would sit permanently red on a normal 2-3% offset, and a
+    # permanently-red check teaches people to ignore the harness. 15% catches a
+    # mechanism that has genuinely changed (a slipping cam, a failing motor,
+    # a different bird) and tolerates ordinary drift.
+    "period_tol": 0.15,        # fraction of the table value
+    "period_sd_limit": 0.05,   # seconds, before a point is called untrustworthy
+    "home_sd_limit": 400.0,    # ms
+    # Loose on purpose. §2 measured sd 0.002 from 4 repeats, but an sd estimated
+    # from n=4 scatters by roughly ±60% on its own, so banding at 2× the
+    # documented value flags the estimator rather than the bird. This band
+    # catches a mechanism that has genuinely loosened; it will not catch a
+    # subtle drift, and more repeats are the only way to buy that.
+    "park_sd_limit": 0.008,    # phase
+    "gesture_err_limit": 0.02,    # phase
+    "gesture_spread_limit": 0.01,  # phase
+}
+
+# A 400ms nudge at PWM 120 leaves the cam at phase 0.065 — the same departure
+# BODY_CAM_CALIBRATION §4 used, so home_ms here is comparable to its 5727 ± 157.
+NUDGE_MS = 400
+
+
+# ── firmware conversation ──────────────────────────────────────────────────
+
+async def home(conn, pwm, timeout=30.0):
+    """Home and return the firmware's own timing, or None if it timed out.
+
+    limit:home returns immediately and finishes in bodyTask(), so the result
+    arrives by polling body:odo. The handler resets home_result to "none" on
+    entry, so a stale "found" from the previous home cannot be read back.
+    """
+    await conn.send_cmd(f"limit:home:{pwm}:{int(timeout * 1000)}")
+    deadline = time.monotonic() + timeout + 5
+    while time.monotonic() < deadline:
+        await asyncio.sleep(0.25)
+        odo = bodycheck.parse_odo(await conn.send_cmd("body:odo"))
+        result = odo.get("home_result")
+        if result == "found":
+            return float(odo.get("home_ms", 0))
+        if result == "timeout":
+            return None
+    return None
+
+
+async def run_ms(conn, direction, pwm, ms):
+    """A firmware-timed run, waited out host-side with a settling margin."""
+    ms = int(ms)
+    if ms <= 0:
+        return
+    await conn.send_cmd(f"body:run:{direction}:{pwm}:{ms}")
+    await asyncio.sleep(ms / 1000 + 0.25)
+
+
+# ── layer 1 ────────────────────────────────────────────────────────────────
+
+async def measure_period(conn, direction, pwm, revs=4):
+    """Seconds per revolution, from firmware micros() timestamps.
+
+    Independent of the host clock and of the period table it is checking, which
+    is the point: a check that used the table to time itself could not detect
+    the table being wrong.
+    """
+    table = bodycam.period_for(direction, pwm)
+    ms = min(int((revs + 1.2) * table * 1000), 300_000)
+
+    await conn.send_cmd("limit:reset")
+    await run_ms(conn, direction, pwm, ms)
+
+    trace = bodycheck.parse_trace(await conn.send_cmd("limit:trace"))
+    contacts = bodycheck.group_contacts(trace)
+    intervals = bodycheck.revolution_intervals(contacts)
+
+    stats = bodycheck.summarize(intervals)
+    flag = bodycheck.flag_high_variance(intervals, BANDS["period_sd_limit"])
+    return {
+        "direction": direction,
+        "pwm": pwm,
+        "edges": len(trace),
+        "contacts": len(contacts),
+        # Kept in run order, not sorted: the ordering is the signal. A period
+        # that walks in one direction across the run means every open-loop
+        # timed command travels a different distance as the motor warms.
+        "intervals": [round(v, 4) for v in intervals],
+        "stats": stats,
+        "drift": bodycheck.trend(intervals),
+        "flag": flag,
+        # A flagged point is not compared: §1's bad backward readings would have
+        # passed a 1% check on their mean while being a missed closure.
+        "check": (bodycheck.check_relative(f"period {direction} {pwm}",
+                                           stats["mean"], table,
+                                           BANDS["period_tol"])
+                  if flag is None else
+                  {"name": f"period {direction} {pwm}", "value": stats["mean"],
+                   "baseline": table, "pass": False, "flagged": flag}),
+    }
+
+
+async def check_homing(conn, pwm, repeats):
+    """Homing success rate and consistency. §4 baseline: 12/12, 5727 ± 157.
+
+    The reference home before the loop is load-bearing. Without it the first
+    sample departs from wherever the previous check left the cam, so its
+    home_ms is an arbitrary fraction of a revolution — and one arbitrary sample
+    in five is enough to put the standard deviation an order of magnitude out
+    and read as a mechanism fault. §4 hit the same thing and noted its own
+    first sample as a cold-start outlier.
+    """
+    if await home(conn, pwm) is None:
+        return {"pwm": pwm, "attempts": 0, "found": 0, "failures": repeats,
+                "home_ms": bodycheck.summarize([]), "samples": [],
+                "checks": [{"name": "homing reference", "value": None,
+                            "limit": 0.0, "pass": False}]}
+
+    durations, failures = [], 0
+    for _ in range(repeats):
+        await run_ms(conn, "forward", pwm, NUDGE_MS)
+        home_ms = await home(conn, pwm)
+        if home_ms is None:
+            failures += 1
+        else:
+            durations.append(home_ms)
+
+    stats = bodycheck.summarize(durations)
+    return {
+        "pwm": pwm,
+        "attempts": repeats,
+        "found": len(durations),
+        "failures": failures,
+        "samples": durations,
+        "drift": bodycheck.trend(durations),
+        "home_ms": stats,
+        "checks": [
+            bodycheck.check_band("homing failures", float(failures), 0.0),
+            bodycheck.check_band("home_ms sd", stats["sd"],
+                                 BANDS["home_sd_limit"])
+            if stats["sd"] is not None else
+            {"name": "home_ms sd", "value": None, "limit":
+             BANDS["home_sd_limit"], "pass": False},
+        ],
+    }
+
+
+async def check_park(conn, pwm, targets, repeats, period):
+    """Park repeatability — the §2 method, automated.
+
+    home -> run p x period -> home. The second home's duration says where the
+    cam actually stopped. Spread is the metric; the mean carries a known low
+    bias of ~spinup/period (~0.007) because home_ms includes the homing move's
+    own spin-up.
+    """
+    out = []
+    for p in targets:
+        measured = []
+        for _ in range(repeats):
+            if await home(conn, pwm) is None:
+                continue
+            await run_ms(conn, "forward", pwm, p * period * 1000)
+            home_ms = await home(conn, pwm)
+            if home_ms is None:
+                continue
+            measured.append(bodycheck.phase_from_home_ms(home_ms, period))
+
+        stats = bodycheck.summarize_phases(measured, target=p)
+        out.append({
+            "target": p,
+            "measured": [round(v, 4) for v in measured],
+            "stats": stats,
+            "check": bodycheck.check_band(f"park sd @ p={p}", stats["sd"],
+                                          BANDS["park_sd_limit"]),
+        })
+    return out
+
+
+# ── layer 2 ────────────────────────────────────────────────────────────────
+
+async def check_gesture(conn, mgr, name, pwm, starts, period, rounds=2):
+    """Where a gesture actually leaves the cam, from several starting phases.
+
+    Controlling the start phase is the entire point: it is the only way to tell
+    a gesture that mis-tracks from a commute that varies. Runs the real
+    _run_gesture rather than a copy of its command sequence.
+
+    Sampling is ROUND-MAJOR — every start phase once, then again — and that
+    ordering is the experiment. Sweeping start phases once, in order, confounds
+    commute distance with elapsed time, and those are two different faults with
+    two different fixes. Round-major sampling separates them: a commute effect
+    shows up as a difference BETWEEN start phases within a round, while a
+    thermal or wear effect shows up as a drift BETWEEN rounds at the same start.
+    The first version of this harness swept once and could not tell them apart.
+    """
+    predicted = bodycheck.predicted_landing(name)
+    samples = []
+    for rnd in range(rounds):
+        for start in starts:
+            if await home(conn, pwm) is None:
+                continue
+            await run_ms(conn, "forward", pwm, start * period * 1000)
+            ok = await mgr._run_gesture(name, pwm)
+            home_ms = await home(conn, pwm)
+            if home_ms is None:
+                continue
+            landed = bodycheck.phase_from_home_ms(home_ms, period)
+            samples.append({
+                "round": rnd,
+                "start": start,
+                "landed": round(landed, 4),
+                "error": round(bodycheck.circular_error(landed, predicted), 4),
+                "ran": bool(ok),
+            })
+
+    def mean_err(subset):
+        errs = [s["error"] for s in subset]
+        return bodycheck.summarize(errs)["mean"]
+
+    # Commute effect: how much the landing depends on where the gesture started.
+    by_start = {s: mean_err([x for x in samples if x["start"] == s])
+                for s in starts}
+    start_means = [v for v in by_start.values() if v is not None]
+    commute_spread = (max(start_means) - min(start_means)
+                      if len(start_means) > 1 else None)
+
+    # Time effect: how much the same work drifts as the session goes on.
+    by_round = [mean_err([x for x in samples if x["round"] == r])
+                for r in range(rounds)]
+    round_means = [v for v in by_round if v is not None]
+    time_drift = (round_means[-1] - round_means[0]
+                  if len(round_means) > 1 else None)
+
+    landings = [s["landed"] for s in samples]
+    stats = bodycheck.summarize_phases(landings, target=predicted)
+    worst = max((abs(s["error"]) for s in samples), default=None)
+    return {
+        "gesture": name,
+        "pwm": pwm,
+        "predicted_landing": round(predicted, 4),
+        "samples": samples,
+        "by_start": {str(k): v for k, v in by_start.items()},
+        "by_round": by_round,
+        "commute_spread": commute_spread,
+        "time_drift": time_drift,
+        "stats": stats,
+        "checks": [
+            bodycheck.check_band(f"{name} landing error", worst,
+                                 BANDS["gesture_err_limit"]),
+            bodycheck.check_band(f"{name} spread across starts",
+                                 commute_spread,
+                                 BANDS["gesture_spread_limit"]),
+        ],
+    }
+
+
+# ── reporting ──────────────────────────────────────────────────────────────
+
+def collect_checks(report):
+    """Every pass/fail in the report, flattened, for the summary line."""
+    found = []
+    for item in report["layer1"]["period"]:
+        found.append(item["check"])
+    if report["layer1"].get("homing"):
+        found += report["layer1"]["homing"]["checks"]
+    for item in report["layer1"].get("park", []):
+        found.append(item["check"])
+    for item in report["layer2"]:
+        found += item["checks"]
+    return found
+
+
+def fmt(value, places=4):
+    return "—" if value is None else f"{value:.{places}f}"
+
+
+def print_report(report):
+    print(f"\n{'=' * 68}")
+    print(f"  bodycheck — {report['mode']} on {report['host']}")
+    print(f"{'=' * 68}")
+
+    print("\nLAYER 1 — primitive baseline")
+    print(f"  {'period':<22} {'measured':>10} {'table':>10} {'scale':>8}  ")
+    for item in report["layer1"]["period"]:
+        chk = item["check"]
+        label = f"{item['direction']} @ {item['pwm']}"
+        mark = "ok " if chk["pass"] else "FAIL"
+        # The scale, not the percentage error, is the number that matters now:
+        # it is exactly what the daemon measures for itself at startup, so it
+        # says how far the published table is from today's bird.
+        scale = (item["stats"]["mean"] / chk["baseline"]
+                 if item["stats"]["mean"] and chk.get("baseline") else None)
+        print(f"  {label:<22} {fmt(item['stats']['mean'], 3):>10} "
+              f"{fmt(chk['baseline'], 3):>10} "
+              f"{fmt(scale, 3):>8}  {mark}")
+        if item["flag"]:
+            print(f"    ⚠ {item['flag']}")
+        if item.get("drift") is not None and abs(item["drift"]) > 0.02:
+            direction_word = "slower" if item["drift"] > 0 else "faster"
+            print(f"    ⚠ period drifted {item['drift']:+.3f}s across the run "
+                  f"(getting {direction_word}) — {item['intervals']}")
+
+    homing = report["layer1"].get("homing")
+    if homing:
+        print(f"\n  homing: {homing['found']}/{homing['attempts']} found, "
+              f"home_ms {fmt(homing['home_ms']['mean'], 0)} "
+              f"± {fmt(homing['home_ms']['sd'], 0)}")
+        if homing.get("samples"):
+            print(f"    samples: {[round(v) for v in homing['samples']]}")
+
+    if report["layer1"].get("park"):
+        print("\n  park repeatability (sd is the metric; mean carries a known "
+              "~0.007 low bias)")
+        for item in report["layer1"]["park"]:
+            mark = "ok " if item["check"]["pass"] else "FAIL"
+            print(f"    p={item['target']:<6} sd={fmt(item['stats']['sd'])} "
+                  f"spread={fmt(item['stats']['spread'])} "
+                  f"bias={fmt(item['stats']['mean_error'])}  {mark}")
+
+    print("\nLAYER 2 — gesture path (real _run_gesture)")
+    for item in report["layer2"]:
+        marks = "ok " if all(c["pass"] for c in item["checks"]) else "FAIL"
+        print(f"  {item['gesture']} @ pwm {item['pwm']} "
+              f"→ predicted {item['predicted_landing']}  {marks}")
+        for s in item["samples"]:
+            print(f"    r{s['round']} from {s['start']:<6} "
+                  f"landed {s['landed']:<8} err {s['error']:+.4f}")
+        # The two numbers that say WHICH fault this is.
+        print(f"    commute spread (start-to-start): "
+              f"{fmt(item['commute_spread'])}")
+        print(f"    time drift (round-to-round):     "
+              f"{fmt(item['time_drift'])}")
+
+    checks = collect_checks(report)
+    failed = [c for c in checks if not c["pass"]]
+    print(f"\n{'-' * 68}")
+    if failed:
+        print(f"  {len(failed)} of {len(checks)} checks FAILED:")
+        for c in failed:
+            print(f"    · {c['name']}")
+    else:
+        print(f"  all {len(checks)} checks passed")
+    print(f"{'-' * 68}\n")
+    return not failed
+
+
+# ── driver ─────────────────────────────────────────────────────────────────
+
+async def run(args):
+    esp32_mod.ESP32_HOST = args.host
+    conn = esp32_mod.ESP32Connection()
+    mgr = DaemonManager(conn)
+
+    probe = await conn.send_cmd("ping")
+    if not probe.startswith("OK:"):
+        print(f"cannot reach {args.host}: {probe}", file=sys.stderr)
+        return 2
+
+    pwm = args.pwm
+    report = {
+        "host": args.host,
+        "mode": "full" if args.full else "quick",
+        "pwm": pwm,
+        "bands": BANDS,
+        "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "layer1": {"period": []},
+        "layer2": [],
+    }
+
+    try:
+        # Period first, and the working period feeds every phase recovery below.
+        # Using the stored table here would make table rot and positional error
+        # indistinguishable.
+        print(f"[1/4] period at pwm {pwm}…")
+        points = ([("forward", p) for p in sorted(bodycam.PERIOD_FORWARD)] +
+                  [("backward", p) for p in sorted(bodycam.BACKWARD_RATIO)]
+                  ) if args.full else [("forward", pwm)]
+        for direction, point_pwm in points:
+            report["layer1"]["period"].append(
+                await measure_period(conn, direction, point_pwm))
+
+        working = next((p["stats"]["mean"] for p in report["layer1"]["period"]
+                        if p["direction"] == "forward" and p["pwm"] == pwm
+                        and p["stats"]["mean"]), None)
+        if working is None:
+            working = bodycam.period_for("forward", pwm)
+            print(f"      period unmeasured at pwm {pwm}; "
+                  f"falling back to the table ({working:.3f}s)")
+        report["working_period"] = round(working, 4)
+
+        print("[2/4] homing…")
+        report["layer1"]["homing"] = await check_homing(
+            conn, pwm, 12 if args.full else 5)
+
+        print("[3/4] park repeatability…")
+        targets = [0.25, 0.50, 0.75] if args.full else [0.50]
+        report["layer1"]["park"] = await check_park(
+            conn, pwm, targets, 4, working)
+
+        print("[4/4] gesture path…")
+        names = sorted(bodycam.GESTURES) if args.full else ["flap"]
+        starts = [0.0, 0.33, 0.66]
+        for name in names:
+            report["layer2"].append(
+                await check_gesture(conn, mgr, name, pwm, starts, working))
+    finally:
+        await conn.send_cmd("motor1:stop:0")
+
+    report["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    ok = print_report(report)
+
+    if args.json:
+        with open(args.json, "w") as fh:
+            json.dump(report, fh, indent=2)
+        print(f"report written to {args.json}")
+    return 0 if ok else 1
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--host",
+                    default=os.environ.get("NIGEL_ESP32_HOST", "esp-2.local"),
+                    help="board to drive (default: $NIGEL_ESP32_HOST, else the bench bird)")
+    ap.add_argument("--full", action="store_true",
+                    help="whole matrix (~15 min) instead of the quick pass")
+    ap.add_argument("--pwm", type=int, default=120,
+                    help="working PWM for homing, parks and gestures")
+    ap.add_argument("--json", metavar="PATH", help="write the report as JSON")
+    ap.add_argument("--allow-production", action="store_true",
+                    help="required to drive any board other than esp-2")
+    args = ap.parse_args()
+
+    # This guard is about not driving the performing bird by accident. Since
+    # the 2026-08-01 swap that bird is esp-1, so esp-2 is what runs freely.
+    #
+    # Read the results with care, though: the baselines this harness compares
+    # against were measured on the MECHANISM, not the board, and that mechanism
+    # was promoted into production. So a clean run against the bench (esp-2)
+    # is characterising the old production bird against the new one's numbers —
+    # informative, but not a regression check. A true regression check now has
+    # to target esp-1 with --allow-production, on a parked daemon.
+    if not args.host.startswith("esp-2") and not args.allow_production:
+        print(f"refusing to drive {args.host} without --allow-production",
+              file=sys.stderr)
+        return 2
+
+    if args.pwm < bodycam.MIN_PWM:
+        print(f"pwm {args.pwm} is below the measured floor "
+              f"({bodycam.MIN_PWM}); period would be a guess", file=sys.stderr)
+        return 2
+
+    return asyncio.run(run(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

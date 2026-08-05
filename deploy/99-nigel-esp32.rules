@@ -1,0 +1,5 @@
+# Stable device name for the production bird's USB serial link (CH340).
+# CH340 adapters carry no unique serial number, so this matches any CH340 —
+# fine while it's the only USB-serial device on the Dell.
+# Install: sudo cp deploy/99-nigel-esp32.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", SYMLINK+="nigel-esp32"

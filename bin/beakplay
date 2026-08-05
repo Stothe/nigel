@@ -1,0 +1,81 @@
+#!/bin/bash
+# beakplay — Play a WAV file while driving Nigel's beak in sync with the audio.
+# Usage: beakplay <wav_file> [threshold_pct] [min_gap_ms]
+# threshold_pct optionally overrides nigel.conf's beak_threshold_pct, and
+# min_gap_ms optionally overrides nigel.conf's beak_min_gap_ms, both for just
+# this playback — for one-off clips whose own dynamic range or window-merging
+# behavior needs different settings than everything else the bird plays.
+# Falls through to real paplay for non-WAV or missing files.
+#
+# This is the ONE entry point for every sound Nigel makes from the CLI —
+# ask-bird, nigel_wake and speak-pi all call it. It
+# hands the WAV to the API, which computes the envelope, uploads it to the ESP32
+# as a beak timeline, and lets the firmware run that schedule off its own clock.
+#
+# It used to drive motor2 itself, one TCP connect per beak event, via
+# ~/.local/bin/nigel_beak_blink.py. That is the drift bug that was fixed in the
+# API and never fixed here: a command per transition, each blocking on a round
+# trip, falling behind on long utterances and firing catch-up flapping bursts.
+# Routing through the API means the CLI and the demo finally share one
+# implementation, so beak tuning measured from video applies to both.
+#
+# Playback is serialized API-side, so overlapping calls queue rather than fight
+# over the ESP32's single client slot. A caller that needs to cut the line has
+# two grades of knife: /nigel/audio/stop kills the playing clip and drains the
+# queue (Ctrl+C), /nigel/audio/drain drops only what is queued and lets the
+# playing clip finish (ask-bird's answer arriving mid-stall).
+
+[ -z "$1" ] && exit 1
+
+NIGEL_API_URL="${NIGEL_API_URL:-http://127.0.0.1:8500}"
+
+# Generous, because a queued sound legitimately waits for the ones ahead of it.
+# This exists to stop a wedged API blocking the bird forever, not to bound
+# normal latency.
+API_MAX_TIME="${NIGEL_API_MAX_TIME:-180}"
+
+if [[ "$1" != *.wav ]] || [ ! -f "$1" ]; then
+    exec /usr/bin/paplay "$1" 2>/dev/null
+fi
+
+# -G moves --data-urlencode into the query string (where FastAPI reads it) while
+# -X POST keeps the method the endpoint expects. Encoding matters: cached WAV
+# filenames are generated from answer text and do contain spaces.
+#
+# quick=true skips the endpoint's 1.5s post-roll. That pause is harmless when a
+# sound plays in isolation, but playback is serialized now, so on a queue it is
+# 1.5s of dead air holding the lock before the next line. Callers that want a
+# beat insert their own sleep, and ask-bird already does.
+OVERRIDE_ARGS=()
+[ -n "$2" ] && OVERRIDE_ARGS+=(--data-urlencode "threshold_pct=$2")
+[ -n "$3" ] && OVERRIDE_ARGS+=(--data-urlencode "min_gap_ms=$3")
+
+http_code=$(curl -s -S -G -X POST \
+    --max-time "$API_MAX_TIME" \
+    --data-urlencode "wav_path=$1" \
+    --data-urlencode "quick=true" \
+    "${OVERRIDE_ARGS[@]}" \
+    -o /dev/null -w '%{http_code}' \
+    "$NIGEL_API_URL/nigel/audio/play" 2>/dev/null)
+curl_status=$?
+
+if [ "$curl_status" -eq 0 ] && [ "$http_code" -ge 200 ] && [ "$http_code" -lt 300 ]; then
+    exit 0
+fi
+
+# curl 28 is a timeout: the request was accepted and the API may well still be
+# playing it. Falling back here would layer a second copy of the audio on top of
+# the first, so take the silence and say why.
+if [ "$curl_status" -eq 28 ]; then
+    echo "beakplay: API timed out after ${API_MAX_TIME}s; not retrying locally" >&2
+    exit 1
+fi
+
+# Anything else — API down, connection refused, HTTP error — means nothing
+# played. Make the sound without beak motion rather than dropping it. A previous
+# version of this script exec'd its helper unconditionally with stderr
+# discarded, and since every caller also redirects stderr, a fresh install
+# produced silence with no error anywhere. Never fail quiet.
+echo "beakplay: API unavailable (curl=$curl_status http=$http_code);" \
+     "playing without beak sync" >&2
+exec /usr/bin/paplay "$1"

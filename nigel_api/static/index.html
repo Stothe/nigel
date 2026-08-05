@@ -1,0 +1,1943 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27><text y=%27.9em%27 font-size=%2790%27>🦜</text></svg>" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Nigel — Dashboard</title>
+<style>
+:root {
+    --bg: #f1f5f9;
+    --surface: #ffffff;
+    --border: #e2e8f0;
+    --text: #1e293b;
+    --text-muted: #64748b;
+    --accent: #3b82f6;
+    --danger: #ef4444;
+    --success: #22c55e;
+    --warning: #f59e0b;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    padding: 24px;
+    min-height: 100vh;
+  }
+  h1 {
+    font-size: 1.4rem;
+    color: var(--text);
+    font-weight: 700;
+    letter-spacing: -0.5px;
+    margin-bottom: 4px;
+  }
+  .subtitle {
+    color: var(--text-muted);
+    font-size: 0.8rem;
+    margin-bottom: 24px;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+    gap: 16px;
+    max-width: 1100px;
+  }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 16px;
+  }
+  .card h2 {
+    font-size: 0.75rem;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--text-muted);
+    margin-bottom: 12px;
+    font-weight: 600;
+  }
+  .status-row {
+    display: flex;
+    justify-content: space-between;
+    padding: 4px 0;
+    font-size: 0.85rem;
+  }
+  .status-row .label { color: var(--text-muted); }
+  .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+  .status-dot.online { background: var(--success); }
+  .status-dot.offline { background: var(--danger); }
+
+  .mode-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+  .mode-btn {
+    flex: 1; min-width: 80px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--text-muted);
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 0.8rem;
+    transition: all 0.15s;
+  }
+  .mode-btn:hover { border-color: var(--accent); color: var(--text); }
+  .mode-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .mode-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+  .ask-input-row { display: flex; gap: 8px; }
+  .ask-input-row input {
+    flex: 1;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 10px;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 0.85rem;
+  }
+  .ask-input-row input:focus { outline: none; border-color: var(--accent); }
+  .ask-input-row button, .btn {
+    padding: 8px 16px;
+    background: var(--accent);
+    border: none;
+    border-radius: 6px;
+    color: #fff;
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 0.8rem;
+    font-weight: 600;
+    transition: opacity 0.15s;
+  }
+  .ask-input-row button:hover, .btn:hover { opacity: 0.85; }
+  .ask-input-row button:disabled, .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+  .response-box {
+    margin-top: 10px;
+    padding: 10px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-size: 0.82rem;
+    line-height: 1.5;
+    min-height: 40px;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .response-box.loading { color: var(--text-muted); font-style: italic; }
+  .response-box.error { color: var(--danger); }
+  .response-box .timing { color: var(--text-muted); font-size: 0.72rem; margin-top: 6px; }
+
+  .motor-row { display: flex; gap: 6px; margin-bottom: 6px; align-items: center; }
+  .motor-row span { font-size: 0.78rem; color: var(--text-muted); min-width: 48px; }
+  .motor-row button {
+    padding: 4px 10px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 0.72rem;
+  }
+  .motor-row button:hover { border-color: var(--accent); color: var(--text); }
+  .motor-pwm {
+    width: 60px;
+    background: var(--bg) !important;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 4px 6px;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 0.72rem;
+  }
+  .stop-btn {
+    margin-top: 8px;
+    width: 100%;
+    padding: 8px;
+    background: #fef2f2;
+    border: 1px solid var(--danger);
+    color: var(--danger);
+    border-radius: 6px;
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 0.8rem;
+    font-weight: 600;
+  }
+  .stop-btn:hover { background: var(--danger); color: #fff; }
+
+  .config-field { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; font-size: 0.82rem; }
+  .config-field .key { color: var(--text-muted); }
+  .config-field .val { color: var(--accent); font-family: inherit; }
+  .config-field input {
+    width: 80px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 4px 6px;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 0.82rem;
+  }
+  .config-save-row { margin-top: 10px; display: flex; gap: 8px; align-items: center; }
+
+  /* Daemon tuning */
+  .tuning-tabs { display: flex; gap: 6px; margin-bottom: 14px; }
+  .tuning-tab {
+    padding: 5px 14px; border: 1px solid var(--border); border-radius: 6px;
+    background: var(--surface); color: var(--text-muted); cursor: pointer;
+    font-family: inherit; font-size: 0.75rem; transition: all 0.15s;
+  }
+  .tuning-tab:hover { border-color: var(--accent); color: var(--text); }
+  .tuning-tab.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .tuning-section { margin-bottom: 10px; }
+  .tuning-section h3 {
+    font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em;
+    color: var(--text-muted); margin-bottom: 6px; cursor: pointer; user-select: none;
+  }
+  .tuning-section h3:hover { color: var(--text); }
+  .tuning-section .arrow { display: inline-block; font-size: 0.65rem; margin-right: 4px; transition: transform 0.15s; }
+  .tuning-section.open .arrow { transform: rotate(90deg); }
+  .tuning-row { display: flex; align-items: center; gap: 6px; padding: 2px 0; font-size: 0.78rem; }
+  .tuning-row .label { color: var(--text-muted); min-width: 80px; flex-shrink: 0; }
+  .tuning-row input {
+    width: 56px; background: var(--bg); border: 1px solid var(--border);
+    border-radius: 4px; padding: 3px 5px; color: var(--text);
+    font-family: inherit; font-size: 0.76rem; text-align: center;
+  }
+  .tuning-row input.wide { width: 48px; }
+  .tuning-row input:focus { outline: none; border-color: var(--accent); }
+  .tuning-row .sep { color: var(--text-muted); font-size: 0.65rem; }
+  .tuning-save-row { margin-top: 10px; display: flex; gap: 8px; align-items: center; }
+  .tuning-save-row .saved { font-size: 0.72rem; color: #22c55e; display: none; }
+
+  .full-width { grid-column: 1 / -1; }
+  .refresh-text { color: var(--text-muted); font-size: 0.7rem; float: right; cursor: pointer; }
+  .refresh-text:hover { color: var(--text); }
+@media (max-width: 640px) {
+    body { padding: 12px; }
+    h1 { font-size: 1.1rem; }
+    .subtitle { font-size: 0.7rem; margin-bottom: 16px; }
+    .grid {
+      grid-template-columns: 1fr;
+      gap: 10px;
+      max-width: 100%;
+    }
+    .card { padding: 12px; }
+    .card h2 { font-size: 0.7rem; margin-bottom: 10px; }
+    .status-row { font-size: 0.8rem; padding: 5px 0; }
+    .mode-buttons { gap: 6px; }
+    .mode-btn {
+      min-width: 0;
+      flex: 1 1 calc(50% - 3px);
+      padding: 10px 8px;
+      font-size: 0.75rem;
+    }
+    .ask-input-row { flex-direction: column; }
+    .ask-input-row input { padding: 10px; font-size: 16px; }
+    .ask-input-row button, .btn { width: 100%; padding: 12px; font-size: 0.85rem; }
+    .response-box { font-size: 0.78rem; }
+    .motor-row button { padding: 8px 12px; font-size: 0.75rem; }
+    .motor-row span { font-size: 0.75rem; }
+    .motor-pwm { width: 56px; padding: 6px; font-size: 0.75rem; }
+    .stop-btn { padding: 12px; font-size: 0.85rem; }
+    .config-field { font-size: 0.78rem; }
+    .config-field input { width: 72px; padding: 6px; font-size: 16px; }
+    .refresh-text { font-size: 0.75rem; }
+    .full-width { grid-column: auto; }
+
+    /* Auto Modes — mobile fixes */
+    #am-schema-select { max-width: 100%; font-size: 16px !important; }
+    #am-editor > div:first-of-type { flex-direction: column !important; }
+    #am-name, #am-label { font-size: 16px !important; }
+    .am-config-row { flex-direction: column; align-items: flex-start !important; gap: 4px !important; }
+    .am-config-row span { margin-left: 0 !important; }
+    .am-config-row input { width: 64px !important; }
+    .am-action-row { flex-wrap: wrap; }
+    .am-action-row .btn { width: auto; flex: 1; }
+    #am-active-indicator { flex-direction: column; }
+  }
+
+</style>
+</head>
+<body>
+    <nav style="display:flex;gap:16px;padding:8px 16px;font-size:0.85rem;background:var(--surface);border-bottom:1px solid var(--border);align-items:center;margin-bottom:16px;border-radius:8px">
+      <a href="/" style="color:var(--text-muted);text-decoration:none">Home</a>
+      <span style="color:var(--border)">|</span>
+      <a href="/drinks/" style="color:var(--text-muted);text-decoration:none">Drinks</a>
+      <span style="color:var(--border)">|</span>
+      <span style="color:var(--text);font-weight:600">Nigel</span>
+    </nav>
+
+<h1 style="font-size:20px; font-weight:700;">🦜 Nigel</h1>
+<div class="subtitle" style="font-size:13px;">Nigel API &middot; v0.1.0 &middot; <span id="uptime">--</span> uptime &middot; <em>Kalapu Atoll</em></div>
+
+<div class="grid">
+
+  <!-- Status -->
+  <div class="card">
+    <h2>Status <span class="refresh-text" onclick="refreshStatus()">↻ refresh</span></h2>
+    <div class="status-row">
+      <span class="label">ESP32</span>
+      <span id="esp32-status"><span class="status-dot offline"></span>checking...</span>
+    </div>
+    <div class="status-row">
+      <span class="label">Board</span>
+      <span id="esp32-board" title="NIGEL_ESP32_HOST — which board this API drives">--</span>
+    </div>
+    <div class="status-row">
+      <span class="label">Mode</span>
+      <span id="current-mode" style="color:var(--accent)">--</span>
+    </div>
+    <div class="status-row">
+      <span class="label">Idle daemon</span>
+      <span id="idle-daemon">--</span>
+    </div>
+    <div class="status-row">
+      <span class="label">Annoying daemon</span>
+      <span id="annoying-daemon">--</span>
+    </div>
+    <div class="status-row" style="font-size:0.7rem;">
+      <span class="label">Last refresh</span>
+      <span id="last-refresh" style="color:var(--text-muted);">--</span>
+    </div>
+  </div>
+
+  <!-- Mode -->
+  <div class="card">
+    <h2>Mode</h2>
+    <div class="mode-buttons" id="mode-buttons">
+      <button class="mode-btn" data-mode="awake">Awake</button>
+      <button class="mode-btn" data-mode="idle">Idle</button>
+      <button class="mode-btn" data-mode="annoying">Annoying</button>
+      <button class="mode-btn" data-mode="auto">Auto</button>
+    </div>
+    <div class="status-row" style="font-size:0.72rem; margin-top:10px;">
+      <span class="label" style="flex-shrink:0;">State</span>
+      <span id="mode-detail" style="color:var(--text-muted); text-align:right;">--</span>
+    </div>
+  </div>
+
+  <!-- Eyes -->
+  <div class="card">
+    <h2>Eyes</h2>
+    <div class="motor-row">
+      <button onclick="eyeBlink()">😉 Blink</button>
+      <span class="label" style="min-width:auto">pwm</span>
+      <input class="motor-pwm" id="eye-blink-pwm" type="number" value="150" min="60" max="255" title="150 = reliable full blink; 80–140 = slow band; 255 overshoots (momentum)">
+      <span class="label" style="min-width:auto">×</span>
+      <input class="motor-pwm" id="eye-blink-count" type="number" value="1" min="1" max="5" title="counted cycles">
+    </div>
+    <div class="motor-row" style="margin-top:6px;">
+      <button onclick="eyesSquint()" title="switch-referenced sleepy squint: closed contact triggered then cleared — the next blink resets it">Squint</button>
+      <button onclick="eyesOpen()">Open</button>
+    </div>
+    <span id="eyes-status" style="font-size:0.72rem;color:var(--text-muted);display:block;margin-top:6px;"></span>
+  </div>
+
+  <!-- Ask -->
+  <div class="card full-width">
+    <h2>Ask Nigel</h2>
+    <div class="ask-input-row">
+      <input id="ask-input" type="text" placeholder="What is a mai tai?" autofocus>
+      <button id="ask-btn" onclick="askNigel()">Ask</button>
+    </div>
+    <div class="response-box" id="response-box"></div>
+  </div>
+
+  <!-- Motor -->
+  <div class="card">
+    <h2>Gestures</h2>
+    <div class="motor-row">
+      <button onclick="gesture('flourish')">Flourish</button>
+      <button onclick="gesture('bow')">Bow</button>
+      <button onclick="gesture('look_around')">Look</button>
+      <button onclick="gesture('duck')">Duck</button>
+      <input class="motor-pwm" id="gesture-pwm" type="number" value="120" min="100" max="255">
+    </div>
+    <div class="motor-row" style="margin-top:6px;">
+      <button onclick="flourishBurst()" style="font-weight:600;">✨ Flourish ×</button>
+      <input class="motor-pwm" id="flourish-repeats" type="number" min="1" max="20" placeholder="rnd" title="how many cycles — blank for random">
+      <span class="label" style="min-width:auto">pwm</span>
+      <input class="motor-pwm" id="flourish-pwm" type="number" min="100" max="255" placeholder="rnd" title="higher = faster — blank for random">
+    </div>
+    <!-- Oscillate across an arbitrary window, for finding motions we haven't
+         named. Wings and body tilt share one rotation, so a narrow window gives
+         small wing movement and a wide one rocks. -->
+    <div class="motor-row" style="margin-top:6px;">
+      <button onclick="oscillate()">↔ Rock</button>
+      <span class="label" style="min-width:auto">phase</span>
+      <input class="motor-pwm" id="osc-lo" type="number" value="0.20" step="0.01" min="0" max="0.99" title="window start">
+      <span class="sep">–</span>
+      <input class="motor-pwm" id="osc-hi" type="number" value="0.40" step="0.01" min="0.01" max="1" title="window end">
+    </div>
+    <div class="motor-row" style="margin-top:4px;">
+      <span class="label" style="min-width:auto">×</span>
+      <input class="motor-pwm" id="osc-repeats" type="number" value="4" min="1" max="20">
+      <span class="label" style="min-width:auto">pwm</span>
+      <input class="motor-pwm" id="osc-pwm" type="number" value="150" min="100" max="255">
+      <button onclick="oscPreset(0.04,0.12,255)" title="narrow + fast: reads as a whole-body bounce">bounce</button>
+      <button onclick="oscPreset(0.22,0.48,150)" title="bow region — slow body lean, back and forth">sway</button>
+      <button onclick="oscPreset(0.60,0.80,150)" title="duck region">duck</button>
+    </div>
+    <span id="gesture-status" style="font-size:0.72rem;color:var(--text-muted);display:block;margin-top:6px;"></span>
+  </div>
+
+  <!-- Motor -->
+  <div class="card">
+    <h2>Motor Test</h2>
+    <div class="motor-row">
+      <span>Body</span>
+      <button onclick="motor(1,'forward')">Fwd</button>
+      <button onclick="motor(1,'backward')">Rev</button>
+      <input class="motor-pwm" id="motor1-pwm" type="number" value="150" min="0" max="255">
+    </div>
+    <div class="motor-row">
+      <span>Beak</span>
+      <button onclick="motor(2,'forward')">Open</button>
+      <button onclick="motor(2,'backward')">Close</button>
+      <input class="motor-pwm" id="motor2-pwm" type="number" value="200" min="0" max="255">
+    </div>
+    <button class="stop-btn" onclick="emergencyStop()">EMERGENCY STOP</button>
+  </div>
+
+  <!-- Switch Test -->
+  <div class="card">
+    <h2>Switch Test</h2>
+    <button id="swt-run" onclick="runSwitchTest()">Run Switch Test</button>
+    <div class="muted" style="font-size:0.75rem;margin-top:4px;">Runs the eye and body motors for ~20 s.</div>
+    <div id="swt-state" class="muted" style="margin-top:8px;">idle</div>
+    <div id="swt-results" style="margin-top:8px;font-size:0.82rem;"></div>
+    <details id="swt-log-wrap" style="display:none;margin-top:8px;">
+      <summary style="cursor:pointer;font-size:0.75rem;color:var(--text-muted);">raw log</summary>
+      <pre id="swt-log" style="font-size:0.7rem;white-space:pre-wrap;margin-top:4px;"></pre>
+    </details>
+  </div>
+
+  <!-- Demo playback -->
+  <div class="card">
+    <h2>Demo</h2>
+    <div class="motor-row">
+      <select id="demo-select" style="flex:1 1 auto; min-width:0;"></select>
+      <button id="demo-play" onclick="playDemo()">▶ Play</button>
+      <button id="demo-stop" onclick="stopDemo()">■ Stop</button>
+    </div>
+    <div class="motor-row" style="margin-top:6px;">
+      <label style="font-size:0.78rem;color:var(--text-muted);display:flex;align-items:center;gap:5px;">
+        <input type="checkbox" id="demo-gestures" checked> body gestures
+      </label>
+      <button onclick="homeBody()" title="Gestures need a known cam position">⌂ Home body</button>
+    </div>
+    <div id="demo-state" class="muted" style="margin-top:8px;">idle</div>
+  </div>
+
+  <!-- Beak Sync -->
+  <div class="card">
+    <h2>Beak Sync</h2>
+    <div style="margin-bottom:6px;font-size:0.7rem;color:var(--text-muted);">
+      Save, then hit Play above to hear the result.
+    </div>
+    <div class="config-field">
+      <span class="key">timing (ms)</span>
+      <input id="bk-offset" type="number" step="10" min="-1000" max="1000" value="-150">
+    </div>
+    <div style="margin:-2px 0 8px;font-size:0.66rem;color:var(--text-muted);">
+      Negative = beak moves earlier. If the beak lags the audio, go more negative.
+    </div>
+    <div class="config-field">
+      <span class="key">threshold %</span>
+      <input id="bk-threshold" type="number" step="1" min="0" max="99" value="75">
+    </div>
+    <div style="margin:-2px 0 8px;font-size:0.66rem;color:var(--text-muted);">
+      How loud counts as speech. Lower = beak moves more often.
+    </div>
+    <div class="config-field">
+      <span class="key">min open (ms)</span>
+      <input id="bk-minopen" type="number" step="10" min="50" max="400" value="70">
+    </div>
+    <div class="config-field">
+      <span class="key">min closed (ms)</span>
+      <input id="bk-minclosed" type="number" step="10" min="50" max="400" value="60">
+    </div>
+    <div class="config-field">
+      <span class="key">min gap (ms)</span>
+      <input id="bk-mingap" type="number" step="10" min="0" max="600" value="150">
+    </div>
+    <div style="margin:-2px 0 8px;font-size:0.66rem;color:var(--text-muted);">
+      min gap guarantees closed time so the beak can actually shut — raise it if
+      he holds his beak open too long. The others are quantised to 50ms windows,
+      so under ~70 behaves the same.
+    </div>
+    <div class="config-field">
+      <span class="key">motor PWM</span>
+      <input id="bk-pwm" type="number" step="5" min="0" max="255" value="255">
+    </div>
+    <div class="config-field">
+      <span class="key">proportional</span>
+      <input id="bk-prop" type="checkbox" style="width:auto;">
+    </div>
+    <div class="config-field">
+      <span class="key">levels</span>
+      <input id="bk-levels" type="number" step="1" min="1" max="8" value="4">
+    </div>
+    <div class="config-field">
+      <span class="key">PWM floor</span>
+      <input id="bk-pwmmin" type="number" step="5" min="0" max="255" value="140">
+    </div>
+    <div style="margin:-2px 0 8px;font-size:0.66rem;color:var(--text-muted);">
+      Proportional opens the beak further on louder audio instead of full gape
+      every time. PWM floor is the quietest level that still moves the motor.
+    </div>
+    <div class="config-field">
+      <span class="key">blink while talking</span>
+      <input id="bk-blink-in-speech" type="checkbox" style="width:auto;" onchange="syncBlinkFieldsEnabled()">
+    </div>
+    <div class="config-field">
+      <span class="key">min gap (ms)</span>
+      <input id="bk-blink-gap-min" type="number" step="50" min="200" max="3000" value="600"
+             title="shortest silence that may carry a blink — 600ms leaves ~450ms of slack against a ~150ms lid cycle">
+    </div>
+    <div class="config-field">
+      <span class="key">spacing (ms)</span>
+      <input id="bk-blink-gap-spacing" type="number" step="100" min="0" max="10000" value="1500">
+    </div>
+    <div class="config-field">
+      <span class="key">chance</span>
+      <input id="bk-blink-chance" type="number" step="0.05" min="0" max="1" value="0.7">
+    </div>
+    <div class="config-field">
+      <span class="key">blink PWM</span>
+      <input id="bk-blink-pwm" type="number" step="5" min="60" max="255" value="150"
+             title="150 = reliable full blink; 80–140 = deliberate slow band; 255 overshoots">
+    </div>
+    <div style="margin:-2px 0 8px;font-size:0.66rem;color:var(--text-muted);">
+      Blinks are placed in the measured silences of the audio, off the same
+      envelope that drives the beak — so they land between clauses, not on top
+      of words. Min gap is the mechanical safety margin; raise spacing or lower
+      chance if the rate reads busy. Turn the switch off to freeze the eyes
+      during speech exactly as before.
+    </div>
+    <div class="config-save-row">
+      <button class="btn" onclick="saveBeakConfig()">Save</button>
+      <button class="btn" onclick="testBeakConfig()">▶ Quick Test</button>
+      <span id="bk-saved" style="font-size:0.72rem;color:var(--green);display:none">✓ saved</span>
+      <span id="bk-testing" style="font-size:0.72rem;color:var(--text-muted);display:none">playing…</span>
+    </div>
+    <div style="margin-top:4px;font-size:0.62rem;color:var(--text-muted);">
+      Quick Test plays a short clip using the timing, threshold and PWM sliders
+      without saving. The remaining settings come from the saved config, so
+      Save first if you have changed those.
+    </div>
+  </div>
+
+  <!-- Config -->
+  <div class="card">
+    <h2>Config</h2>
+    <div class="config-field">
+      <span class="key">idle timeout (min)</span>
+      <input id="cfg-idle-timeout" type="number" value="240">
+    </div>
+    <div class="config-field">
+      <span class="key">annoying timeout (min)</span>
+      <input id="cfg-annoying-timeout" type="number" value="30">
+    </div>
+    <div class="config-save-row">
+      <button class="btn" onclick="saveConfig()">Save</button>
+      <span id="cfg-saved" style="font-size:0.72rem;color:var(--green);display:none">✓ saved</span>
+    </div>
+  </div>
+
+  <!-- Audio -->
+  <div class="card">
+    <h2>Audio</h2>
+    <div style="margin-bottom:4px;font-size:0.7rem;color:var(--text-muted);">Playback volume for routines and on-demand speech.</div>
+    <div class="tuning-section" style="margin-top:8px;">
+      <div class="tuning-row">
+        <span class="label">Volume</span>
+        <input id="bs-volume" type="range" min="0.0" max="1.0" step="0.05" value="0.6" style="flex:1">
+        <span id="bs-volume-val" style="min-width:48px;text-align:right;font-size:0.76rem;font-family:monospace;">0.60</span>
+      </div>
+      <div class="tuning-row" style="font-size:0.65rem;color:var(--text-muted);padding-left:16px;">
+        <span>0 = silent, 1.0 = full volume (macOS via afplay)</span>
+        <span id="bs-volume-saved" style="font-size:0.72rem;color:var(--green);margin-left:8px;display:none">✓ saved</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Talking Body -->
+  <div class="card">
+    <h2>Talking Body</h2>
+    <div style="margin-bottom:8px;font-size:0.7rem;color:var(--text-muted);">
+      Body gestures while Nigel speaks (motor1 — independent of beak sync).
+      Save, then Test to preview without playing audio.
+    </div>
+    <div class="config-field">
+      <span class="key">enabled</span>
+      <input id="tb-enabled" type="checkbox" style="width:auto;">
+    </div>
+    <div class="tuning-row"><span class="label">Interval (s)</span><input id="tb-int-min" type="number" step="0.1" min="0.2" max="30"> <span class="sep">–</span> <input id="tb-int-max" type="number" step="0.1" min="0.2" max="30"></div>
+    <div class="tuning-row"><span class="label">PWM</span><input id="tb-pwm-min" type="number" step="5" min="0" max="255"> <span class="sep">–</span> <input id="tb-pwm-max" type="number" step="5" min="0" max="255"></div>
+    <div class="tuning-row"><span class="label">Duration (s)</span><input id="tb-dur-min" type="number" step="0.05" min="0.05" max="3"> <span class="sep">–</span> <input id="tb-dur-max" type="number" step="0.05" min="0.05" max="3"></div>
+    <div class="tuning-row" style="font-size:0.65rem;color:var(--text-muted);padding-left:16px;">
+      <span id="tb-estimate">—</span>
+    </div>
+    <div class="config-save-row">
+      <button class="btn" onclick="saveTalkBody()">Save</button>
+      <button class="btn" onclick="testTalkBody()" style="background:var(--surface);border:1px solid var(--border);color:var(--text-muted);">▶ Test 8s</button>
+      <button class="btn" onclick="stopTalkBody()" style="background:var(--surface);border:1px solid var(--border);color:var(--text-muted);">■</button>
+      <span id="tb-saved" style="font-size:0.72rem;color:var(--green);display:none">✓ saved</span>
+    </div>
+  </div>
+
+  <!-- Run Routine -->
+  <div class="card">
+    <h2>Run Routine</h2>
+    <div style="margin-bottom:8px;font-size:0.7rem;color:var(--text-muted);">Trigger any routine on demand. Click Run to fire — fire-and-forget, safe to click again immediately.</div>
+    <div style="display:flex;gap:6px;align-items:center;">
+      <select id="routine-select" style="flex:1;padding:6px 8px;font-size:0.85rem;border:1px solid var(--border);border-radius:4px;background:var(--surface);"></select>
+      <button class="btn" onclick="runRoutine()" style="flex:0 0 auto;">▶ Run</button>
+    </div>
+    <span id="routine-status" style="font-size:0.72rem;color:var(--text-muted);display:block;margin-top:6px;"></span>
+  </div>
+
+  <!-- Daemon Tuning -->
+  <div class="card full-width">
+    <h2>Daemon Tuning</h2>
+    <div class="tuning-tabs" id="tuning-tabs">
+      <button class="tuning-tab active" data-mode="idle">Idle</button>
+      <button class="tuning-tab" data-mode="annoying">Annoying</button>
+    </div>
+
+    <!-- Basic — always visible -->
+    <div class="tuning-section">
+      <h3>Timing Intervals (seconds)</h3>
+      <div class="tuning-row"><span class="label">Blink</span><input id="dt-blink-min" type="number"> <span class="sep">–</span> <input id="dt-blink-max" type="number"></div>
+      <div class="tuning-row"><span class="label">Body shift</span><input id="dt-body-min" type="number"> <span class="sep">–</span> <input id="dt-body-max" type="number"></div>
+      <div class="tuning-row" id="dt-twitch-row"><span class="label">Beak twitch</span><input id="dt-twitch-min" type="number"> <span class="sep">–</span> <input id="dt-twitch-max" type="number"></div>
+      <div class="tuning-row" id="dt-squawk-row" style="display:none"><span class="label">Squawk</span><input id="dt-squawk-min" type="number"> <span class="sep">–</span> <input id="dt-squawk-max" type="number"></div>
+    </div>
+
+    <!-- Advanced — collapsible -->
+    <div class="tuning-section" id="dt-advanced">
+      <h3 onclick="toggleAdvanced()"><span class="arrow">▶</span> Advanced</h3>
+      <div id="dt-advanced-body" style="display:none">
+        <!-- No Dur field: blinks are firmware-counted (eye:blink), so the
+             cycle ends on the open contact, not on a host timer. -->
+        <div class="tuning-row"><span class="label">Blink PWM</span><input id="dt-blink-pwm" type="number" min="60" max="255" title="150 = reliable full blink; 80–140 = deliberate slow band; 255 overshoots (momentum coasts the lids half closed)"></div>
+        <div class="tuning-row"><span class="label">Squint PWM</span><input id="dt-squint-pwm" type="number" min="60" max="255" title="120 = the settled squint speed"></div>
+        <div class="tuning-row"><span class="label">Squint chance</span><input id="dt-squint-chance" type="number" step="0.01" min="0" max="1" title="rolled only when the 2xBlink roll fails — effective rate is (1 − 2xBlink chance) × this"></div>
+        <div class="tuning-row"><span class="label">Squint hold</span><input id="dt-squint-hold-min" type="number" step="0.1"> <span class="sep">–</span> <input id="dt-squint-hold-max" type="number" step="0.1"> <span class="label" style="min-width:auto">sec</span></div>
+        <div class="tuning-row"><span class="label">Shift PWM</span><input id="dt-shift-min" type="number"> <span class="sep">–</span> <input id="dt-shift-max" type="number"></div>
+        <div class="tuning-row"><span class="label">Shift dur</span><input id="dt-shift-dur-min" type="number" step="0.01"> <span class="sep">–</span> <input id="dt-shift-dur-max" type="number" step="0.01"></div>
+        <div class="tuning-row" id="dt-twitch-advanced"><span class="label">Twitch PWM</span><input id="dt-twitch-pwm" type="number"> <span class="label" style="min-width:auto">Dur</span><input id="dt-twitch-dur" type="number" step="0.01"></div>
+        <div class="tuning-row"><span class="label">2xBlink chance</span><input id="dt-double-blink" type="number" step="0.01"></div>
+        <!-- Idle gesture weights. Replaced Fwd/Bwd/Dbl, which weighted BLIND
+             timed runs whose landing pose was unknown. -->
+        <div class="tuning-row" id="dt-gesture-weights"><span class="label">Gesture wts</span>
+          <span class="label" style="min-width:auto">Flourish</span><input id="dt-g-flourish" class="wide" type="number" step="0.05">
+          <span class="label" style="min-width:auto">Bow</span><input id="dt-g-bow" class="wide" type="number" step="0.05">
+          <span class="label" style="min-width:auto">Look</span><input id="dt-g-look" class="wide" type="number" step="0.05">
+          <span class="label" style="min-width:auto">Duck</span><input id="dt-g-duck" class="wide" type="number" step="0.05">
+        </div>
+        <div class="tuning-row" id="dt-gesture-behaviour"><span class="label">Gesture</span>
+          <span class="label" style="min-width:auto">Cooldown s</span><input id="dt-g-cooldown" class="wide" type="number" step="1">
+          <span class="label" style="min-width:auto">Beat max</span><input id="dt-g-beatmax" class="wide" type="number" step="1">
+          <span class="label" style="min-width:auto">Near-bias</span><input id="dt-g-travel" class="wide" type="number" step="0.05">
+        </div>
+        <div class="tuning-row"><span class="label">Gesture PWM</span><input id="dt-g-pwm-min" type="number" step="5"> <span class="sep">–</span> <input id="dt-g-pwm-max" type="number" step="5"></div>
+        <!-- Annoying-only fields -->
+        <div id="dt-annoying-extras" style="display:none">
+          <hr style="border-color:var(--border);margin:8px 0">
+          <div class="tuning-row"><span class="label">Burst count</span><input id="dt-burst-cnt-min" type="number"> <span class="sep">–</span> <input id="dt-burst-cnt-max" type="number"></div>
+          <div class="tuning-row"><span class="label">Burst PWM/Dur</span><input id="dt-burst-pwm" type="number"> <span class="label" style="min-width:auto">s</span><input id="dt-burst-dur" type="number" step="0.01"></div>
+          <div class="tuning-row"><span class="label">Aggressive %</span><input id="dt-agg-weight" type="number" step="0.01"></div>
+          <div class="tuning-row"><span class="label">Agg sub-weights</span>
+            <span class="label" style="min-width:auto">Fwd</span><input id="dt-agg-fwd" class="wide" type="number" step="0.01">
+            <span class="label" style="min-width:auto">Bwd</span><input id="dt-agg-bwd" class="wide" type="number" step="0.01">
+            <span class="label" style="min-width:auto">Brst</span><input id="dt-agg-brst" class="wide" type="number" step="0.01">
+          </div>
+          <div class="tuning-row"><span class="label">Gentle sub-weights</span>
+            <span class="label" style="min-width:auto">Fwd</span><input id="dt-gen-fwd" class="wide" type="number" step="0.01">
+            <span class="label" style="min-width:auto">Bwd</span><input id="dt-gen-bwd" class="wide" type="number" step="0.01">
+            <span class="label" style="min-width:auto">Dbl</span><input id="dt-gen-dbl" class="wide" type="number" step="0.01">
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="tuning-save-row">
+      <button class="btn" id="dt-save-btn" onclick="saveDaemonConfig()">Save</button>
+      <button class="btn" id="dt-restart-btn" onclick="restartDaemon()" style="background:var(--warning);color:#000">Restart Daemon</button>
+      <span class="saved" id="dt-saved">✓ saved</span>
+    </div>
+  </div>
+
+  <!-- Auto Modes -->
+  <div class="card full-width">
+    <h2>Auto Modes <span class="refresh-text" onclick="loadAutoModes()">↻</span></h2>
+
+    <!-- Schema selector -->
+    <div style="margin-bottom:10px; display:flex; gap:8px; align-items:center;">
+      <select id="am-schema-select" style="flex:1;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:5px 8px;color:var(--text);font-family:inherit;font-size:0.8rem;">
+        <option value="">-- Select Schema --</option>
+      </select>
+      <button class="btn" onclick="addAutoSchema()" style="flex-shrink:0;font-size:0.72rem">+ New</button>
+      <button class="btn" id="am-delete-btn" onclick="deleteAutoSchema()" style="flex-shrink:0;font-size:0.72rem;background:var(--danger);color:#fff" disabled>Delete</button>
+    </div>
+
+    <!-- Editor -->
+    <div id="am-editor" style="display:none">
+      <div style="display:flex; gap:8px; margin-bottom:10px;">
+        <label style="flex:1; display:flex; flex-direction:column; gap:2px;">
+          <span style="font-size:0.65rem; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.05em;">Schema Key</span>
+          <input id="am-name" type="text" placeholder="e.g. chatty" style="width:100%;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:5px 8px;color:var(--text);font-family:inherit;font-size:0.78rem;">
+        </label>
+        <label style="flex:1; display:flex; flex-direction:column; gap:2px;">
+          <span style="font-size:0.65rem; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.05em;">Display Label</span>
+          <input id="am-label" type="text" placeholder="e.g. Chatty Mode" style="width:100%;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:5px 8px;color:var(--text);font-family:inherit;font-size:0.78rem;">
+        </label>
+      </div>
+
+      <h3 style="font-size:0.72rem;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);margin-bottom:6px;">Routines</h3>
+      <div id="am-routines"></div>
+      <button class="btn" onclick="addRoutineRow()" style="margin-top:6px;font-size:0.72rem">+ Add Routine</button>
+
+      <h3 style="font-size:0.72rem;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);margin:10px 0 6px;">Timing</h3>
+      <div class="am-config-row" style="display:flex; gap:12px; flex-wrap:wrap; align-items:center;">
+        <span style="font-size:0.78rem;color:var(--text-muted)">Routine interval:</span>
+        <input id="am-int-min" type="number" style="width:56px;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:3px 5px;color:var(--text);font-family:inherit;font-size:0.76rem;text-align:center;">
+        <span class="sep" style="font-size:0.65rem;color:var(--text-muted)">–</span>
+        <input id="am-int-max" type="number" style="width:56px;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:3px 5px;color:var(--text);font-family:inherit;font-size:0.76rem;text-align:center;">
+        <span style="font-size:0.72rem;color:var(--text-muted)">seconds</span>
+      </div>
+
+      <h3 style="font-size:0.72rem;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);margin:10px 0 6px;">Motor</h3>
+      <div class="am-config-row" style="display:flex; gap:12px; flex-wrap:wrap; align-items:center;">
+        <span style="font-size:0.78rem;color:var(--text-muted)">PWM:</span>
+        <input id="am-pwm-min" type="number" style="width:56px;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:3px 5px;color:var(--text);font-family:inherit;font-size:0.76rem;text-align:center;">
+        <span class="sep" style="font-size:0.65rem;color:var(--text-muted)">–</span>
+        <input id="am-pwm-max" type="number" style="width:56px;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:3px 5px;color:var(--text);font-family:inherit;font-size:0.76rem;text-align:center;">
+        <span style="font-size:0.78rem;color:var(--text-muted);margin-left:8px;">Duration:</span>
+        <input id="am-dur-min" type="number" step="0.1" style="width:56px;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:3px 5px;color:var(--text);font-family:inherit;font-size:0.76rem;text-align:center;">
+        <span class="sep" style="font-size:0.65rem;color:var(--text-muted)">–</span>
+        <input id="am-dur-max" type="number" step="0.1" style="width:56px;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:3px 5px;color:var(--text);font-family:inherit;font-size:0.76rem;text-align:center;">
+        <span style="font-size:0.72rem;color:var(--text-muted)">sec</span>
+      </div>
+
+      <h3 style="font-size:0.72rem;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);margin:10px 0 6px;">Eyes</h3>
+      <div class="am-config-row" style="display:flex; gap:12px; flex-wrap:wrap; align-items:center;">
+        <span style="font-size:0.78rem;color:var(--text-muted)">Interval:</span>
+        <input id="am-blink-min" type="number" style="width:56px;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:3px 5px;color:var(--text);font-family:inherit;font-size:0.76rem;text-align:center;">
+        <span class="sep" style="font-size:0.65rem;color:var(--text-muted)">–</span>
+        <input id="am-blink-max" type="number" style="width:56px;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:3px 5px;color:var(--text);font-family:inherit;font-size:0.76rem;text-align:center;">
+        <span style="font-size:0.72rem;color:var(--text-muted)">seconds</span>
+        <span style="font-size:0.78rem;color:var(--text-muted);margin-left:8px;">Double chance:</span>
+        <input id="am-blink-double" type="number" min="0" max="1" step="0.01" style="width:56px;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:3px 5px;color:var(--text);font-family:inherit;font-size:0.76rem;text-align:center;">
+        <span style="font-size:0.78rem;color:var(--text-muted);margin-left:8px;">PWM:</span>
+        <input id="am-blink-pwm" type="number" min="60" max="255" title="150 = reliable full blink; 80–140 = deliberate slow band; 255 overshoots (momentum coasts the lids half closed)" style="width:56px;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:3px 5px;color:var(--text);font-family:inherit;font-size:0.76rem;text-align:center;">
+        <button class="btn" onclick="testBlink()" style="font-size:0.72rem;margin-left:8px;">Test Blink</button>
+        <span style="font-size:0.78rem;color:var(--text-muted);margin-left:8px;">Squint chance:</span>
+        <input id="am-squint-chance" type="number" min="0" max="1" step="0.01" style="width:56px;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:3px 5px;color:var(--text);font-family:inherit;font-size:0.76rem;text-align:center;">
+        <span style="font-size:0.78rem;color:var(--text-muted);margin-left:8px;">Squint PWM:</span>
+        <input id="am-squint-pwm" type="number" min="60" max="255" title="120 = the settled squint speed" style="width:56px;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:3px 5px;color:var(--text);font-family:inherit;font-size:0.76rem;text-align:center;">
+        <span style="font-size:0.78rem;color:var(--text-muted);margin-left:8px;">Hold:</span>
+        <input id="am-squint-hold-min" type="number" step="0.1" style="width:56px;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:3px 5px;color:var(--text);font-family:inherit;font-size:0.76rem;text-align:center;">
+        <span class="sep" style="font-size:0.65rem;color:var(--text-muted)">–</span>
+        <input id="am-squint-hold-max" type="number" step="0.1" style="width:56px;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:3px 5px;color:var(--text);font-family:inherit;font-size:0.76rem;text-align:center;">
+        <span style="font-size:0.72rem;color:var(--text-muted)">sec</span>
+        <span style="font-size:0.78rem;color:var(--text-muted);margin-left:8px;">After routine:</span>
+        <input id="am-squint-after-routine" type="number" min="0" max="1" step="0.01" style="width:56px;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:3px 5px;color:var(--text);font-family:inherit;font-size:0.76rem;text-align:center;">
+      </div>
+
+      <h3 style="font-size:0.72rem;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);margin:10px 0 6px;">Timeout</h3>
+      <div style="display:flex; gap:8px; align-items:center;">
+        <input id="am-timeout" type="number" style="width:60px;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:3px 5px;color:var(--text);font-family:inherit;font-size:0.76rem;text-align:center;">
+        <span style="font-size:0.72rem;color:var(--text-muted)">minutes →</span>
+        <select id="am-fallback" style="background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:3px 5px;color:var(--text);font-family:inherit;font-size:0.76rem;">
+          <option value="idle">idle</option>
+          <option value="awake">awake</option>
+        </select>
+      </div>
+
+      <div class="am-action-row" style="margin-top:12px; display:flex; gap:8px; align-items:center;">
+        <button class="btn" onclick="saveAutoSchema()">Save</button>
+        <button class="btn" id="am-activate-btn" onclick="activateAutoSchema()" style="background:var(--success);color:#fff">Activate</button>
+        <span id="am-saved" style="font-size:0.72rem;color:#22c55e;display:none">✓ saved</span>
+      </div>
+
+      <div id="am-active-indicator" style="display:none;margin-top:8px;padding:6px 10px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:4px;font-size:0.78rem;color:#166534;">
+        <strong>Active:</strong> <span id="am-active-name">--</span>
+        — <a href="#" onclick="deactivateAutoSchema();return false" style="color:var(--danger)">deactivate</a>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+const API = '';
+
+function api(method, path, body) {
+  const opts = { method, headers: { 'Content-Type': 'application/json' } };
+  if (body) opts.body = JSON.stringify(body);
+  return fetch(API + path, opts).then(r => {
+    if (!r.ok) return r.text().then(t => { throw new Error(t || r.statusText); });
+    return r.json();
+  });
+}
+
+// ── Status refresh ──
+
+let _lastDaemonState = { idle: null, annoying: null };
+
+function _daemonChange(newState) {
+  const idle = document.getElementById('idle-daemon');
+  const annoying = document.getElementById('annoying-daemon');
+  if (_lastDaemonState.idle !== null && _lastDaemonState.idle && !newState.idle_running) {
+    idle.style.color = 'var(--danger)';
+    idle.style.fontWeight = '700';
+  } else if (_lastDaemonState.idle !== null && !_lastDaemonState.idle && newState.idle_running) {
+    idle.style.color = 'var(--success)';
+  } else {
+    idle.style.color = '';
+    idle.style.fontWeight = '';
+  }
+  if (_lastDaemonState.annoying !== null && _lastDaemonState.annoying && !newState.annoying_running) {
+    annoying.style.color = 'var(--danger)';
+    annoying.style.fontWeight = '700';
+  } else if (_lastDaemonState.annoying !== null && !_lastDaemonState.annoying && newState.annoying_running) {
+    annoying.style.color = 'var(--success)';
+  } else {
+    annoying.style.color = '';
+    annoying.style.fontWeight = '';
+  }
+  _lastDaemonState = { idle: newState.idle_running, annoying: newState.annoying_running };
+}
+
+async function refreshStatus() {
+  try {
+    const s = await api('GET', '/nigel/status');
+    // ESP32
+    const dot = document.getElementById('esp32-status');
+    dot.innerHTML = s.esp32.connected
+      ? '<span class="status-dot online"></span>connected'
+      : '<span class="status-dot offline"></span>offline';
+    // Which board? Both answer identically, so "connected" alone can't tell a
+    // bench session from one aimed at the live bird. Show the configured host
+    // plus the IP the board reports, and flag the production bird in red.
+    const board = document.getElementById('esp32-board');
+    const host = s.esp32.host || '--';
+    const ip = (/WiFi=([0-9.]+)/.exec(s.esp32.response || '') || [])[1];
+    board.textContent = ip && ip !== host ? host + ' (' + ip + ')' : host;
+    // esp-1 is the production bird since the 2026-08-01 swap — the boards
+    // traded roles and kept their hostnames, so the LOWER number is live.
+    const isProd = /^(esp-1(\.local)?|nigel(\.local)?|10\.0\.0\.137)$/.test(host)
+                   || ip === '10.0.0.137';
+    board.style.color = isProd ? 'var(--danger)' : 'var(--text-muted)';
+    board.title = isProd
+      ? 'NIGEL_ESP32_HOST — PRODUCTION bird. Motor commands drive the live bird.'
+      : 'NIGEL_ESP32_HOST — which board this API drives';
+    // Mode with effective state
+    document.getElementById('current-mode').textContent = s.mode.mode;
+    highlightMode(s.mode.mode, s.daemons);
+    // Mode detail: time remaining + fallback
+    const detail = document.getElementById('mode-detail');
+    if (s.mode.time_remaining !== null && s.mode.time_remaining !== undefined) {
+      const min = Math.ceil(s.mode.time_remaining / 60);
+      const fallback = s.mode.fallback ? ' → ' + s.mode.fallback : '';
+      detail.textContent = min + 'm remaining' + fallback;
+    } else {
+      detail.textContent = 'persistent';
+    }
+    // Daemons with change detection
+    document.getElementById('idle-daemon').textContent = s.daemons.idle_running ? 'running' : 'stopped';
+    document.getElementById('annoying-daemon').textContent = s.daemons.annoying_running ? 'running' : 'stopped';
+    _daemonChange(s.daemons);
+    // Auto daemon indicator
+    const autoInfo = document.getElementById('auto-daemon-info');
+    if (!autoInfo) {
+      // Add auto row if not present
+      const afterAnnoying = document.getElementById('annoying-daemon').closest('.status-row');
+      if (afterAnnoying) {
+        const row = document.createElement('div');
+        row.className = 'status-row';
+        row.id = 'auto-daemon-info';
+        row.style.fontSize = '0.7rem';
+        row.innerHTML = '<span class="label">Auto daemon</span><span id="auto-daemon">--</span>';
+        afterAnnoying.after(row);
+      }
+    }
+    const autoEl = document.getElementById('auto-daemon');
+    if (autoEl) {
+      if (s.daemons.auto_running) {
+        autoEl.innerHTML = `<span style="color:var(--success)">running</span> (${s.daemons.auto_schema || '?'})`;
+      } else {
+        autoEl.textContent = 'stopped';
+      }
+    }
+    // Uptime
+    document.getElementById('uptime').textContent = fmtUptime(s.uptime_seconds);
+    // Last refresh timestamp
+    document.getElementById('last-refresh').textContent = new Date().toLocaleTimeString();
+  } catch(e) {
+    document.getElementById('esp32-status').innerHTML = '<span class="status-dot offline"></span>API error';
+    document.getElementById('last-refresh').textContent = new Date().toLocaleTimeString() + ' (error)';
+  }
+}
+
+function fmtUptime(s) {
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+}
+
+function highlightMode(mode, daemons) {
+  let effective = mode;
+  if (mode === 'idle' && daemons && !daemons.idle_running) effective = null;
+  if (mode === 'annoying' && daemons && !daemons.annoying_running) effective = null;
+  if (mode === 'auto' && daemons && daemons.auto_running) {
+    effective = 'auto';
+  } else if (mode === 'auto' && daemons && !daemons.auto_running) {
+    effective = null;
+  }
+  document.querySelectorAll('.mode-btn').forEach(b => {
+    b.classList.toggle('active', effective && b.dataset.mode === effective);
+  });
+}
+
+// ── Mode switching ──
+
+document.getElementById('mode-buttons').addEventListener('click', async (e) => {
+  const btn = e.target.closest('.mode-btn');
+  if (!btn) return;
+  const mode = btn.dataset.mode;
+  try {
+    btn.disabled = true;
+    if (mode === 'auto') {
+      // Activate via the auto-modes active schema
+      const cfg = await api('GET', '/nigel/config/auto-modes');
+      const active = cfg.active_schema;
+      if (active && cfg.schemas[active]) {
+        await api('POST', '/nigel/config/auto-modes/activate?name=' + encodeURIComponent(active));
+        refreshStatus();
+      } else {
+        alert('No active auto schema configured. Create and activate one in the Auto Modes card.');
+      }
+    } else {
+      await api('POST', `/nigel/mode?mode=${mode}`);
+      refreshStatus();
+    }
+    document.getElementById('current-mode').textContent = mode;
+  } catch(e) {
+    alert('Mode switch failed: ' + e.message);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// ── Ask ──
+
+const askInput = document.getElementById('ask-input');
+askInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') askNigel(); });
+
+async function askNigel() {
+  const q = askInput.value.trim();
+  if (!q) return;
+  const btn = document.getElementById('ask-btn');
+  const box = document.getElementById('response-box');
+  btn.disabled = true;
+  box.className = 'response-box loading';
+  box.textContent = 'Thinking...';
+  try {
+    const r = await api('POST', '/nigel/ask', { question: q });
+    box.className = 'response-box';
+    box.innerHTML = r.response + '<div class="timing">TTS: ' + (r.tts_ms/1000).toFixed(1) + 's &middot; playback: ' + (r.playback_ms/1000).toFixed(1) + 's</div>';
+    askInput.value = '';
+  } catch(e) {
+    box.className = 'response-box error';
+    box.textContent = 'Error: ' + e.message;
+  } finally {
+    btn.disabled = false;
+    askInput.focus();
+  }
+}
+
+// ── Flourish burst ──
+// Repeated body movement over a persistent socket. Reports the rate ACTUALLY
+// achieved next to the mechanical ceiling, because the interesting question is
+// how much of the ceiling we reach — an earlier per-command version managed
+// only 0.36Hz and the bottleneck was TCP handshakes, not the bird.
+async function flourishBurst() {
+  // Blank means "you choose" — the endpoint randomises anything omitted.
+  const n = parseInt(document.getElementById('flourish-repeats').value, 10);
+  const pwm = parseInt(document.getElementById('flourish-pwm').value, 10);
+  const q = [];
+  if (Number.isFinite(n)) q.push(`repeats=${n}`);
+  if (Number.isFinite(pwm)) q.push(`pwm=${pwm}`);
+  const el = document.getElementById('gesture-status');
+  el.textContent = `flourish ${Number.isFinite(n) ? '×' + n : '(random)'}`
+    + `${Number.isFinite(pwm) ? ' at pwm ' + pwm : ''}…`;
+  try {
+    const r = await api('POST',
+      `/nigel/gesture/flourish_burst${q.length ? '?' + q.join('&') : ''}`);
+    // Echo what the server actually chose — with random defaults the request
+    // no longer says what happened.
+    el.textContent = r.ok
+      ? `${r.repeats} cycles at pwm ${r.pwm} in ${r.elapsed_s}s — ${r.hz} Hz `
+        + `(stroke ${r.stroke_ms}ms, mechanical max ${r.mechanical_max_hz} Hz)`
+      : `flourish failed: ${r.why}`;
+  } catch (e) {
+    el.textContent = 'flourish error: ' + e.message;
+  }
+}
+
+// ── Oscillate across an arbitrary window ──
+// Exploration tool. The rocking motion was found by accident during a flourish
+// at low PWM — long strokes travelled far enough to catch the body tilt.
+// Rather than hardcode whatever we stumble on, this makes the window a knob.
+function oscPreset(lo, hi, pwm) {
+  document.getElementById('osc-lo').value = lo;
+  document.getElementById('osc-hi').value = hi;
+  document.getElementById('osc-pwm').value = pwm;
+  oscillate();
+}
+
+async function oscillate() {
+  const lo = parseFloat(document.getElementById('osc-lo').value);
+  const hi = parseFloat(document.getElementById('osc-hi').value);
+  const n = parseInt(document.getElementById('osc-repeats').value, 10) || 4;
+  const pwm = parseInt(document.getElementById('osc-pwm').value, 10) || 150;
+  const el = document.getElementById('gesture-status');
+  el.textContent = `oscillating ${lo}–${hi} ×${n} at pwm ${pwm}…`;
+  try {
+    const r = await api('POST', `/nigel/gesture/oscillate?lo=${lo}&hi=${hi}`
+                        + `&repeats=${n}&pwm=${pwm}`);
+    el.textContent = r.ok
+      ? `${r.repeats} cycles across ${r.lo}–${r.hi} — ${r.hz} Hz, `
+        + `stroke ${r.stroke_ms}ms (max ${r.mechanical_max_hz} Hz)`
+      : `oscillate failed: ${r.why}`;
+  } catch (e) {
+    el.textContent = 'oscillate error: ' + e.message;
+  }
+}
+
+// ── Home the body cam ──
+// Gestures need a known cam phase. The firmware holds position unpowered, so
+// this is normally needed only once after a power cycle — but until it runs,
+// phase is unknown and gestures are skipped rather than fired blind.
+async function homeBody() {
+  const el = document.getElementById('demo-state');
+  el.textContent = 'homing body… (up to ~8s)';
+  try {
+    const r = await api('POST', '/nigel/body/home');
+    el.textContent = r.homed
+      ? ('homed — phase ' + (r.phase == null ? '?' : r.phase.toFixed(2)))
+      : 'home failed — limit switch may be faulty';
+  } catch (e) {
+    el.textContent = 'home error: ' + e.message;
+  }
+}
+
+// ── Gestures ──
+// Fires a calibrated gesture. The API positions the cam from the firmware's
+// odometry first, so a gesture can take a few seconds of travel before the
+// movement itself — that travel passes through other gestures, which is the
+// mechanism working as designed rather than dead repositioning.
+async function gesture(name) {
+  const pwm = parseInt(document.getElementById('gesture-pwm').value, 10) || 120;
+  const el = document.getElementById('gesture-status');
+  el.textContent = name + ': positioning…';
+  try {
+    const r = await api('POST', '/nigel/gesture/' + name + '?pwm=' + pwm);
+    el.textContent = r.ok ? (name + ' done') : (name + ' failed — phase unknown, try Home');
+  } catch (e) {
+    el.textContent = name + ' error: ' + e.message;
+  }
+}
+
+// ── Motor ──
+
+async function motor(num, dir) {
+  const pwmEl = document.getElementById('motor' + num + '-pwm');
+  const speed = parseInt(pwmEl.value) || 150;
+  try {
+    await api('POST', '/nigel/motor', { motor: num, direction: dir, speed });
+  } catch(e) {
+    alert('Motor command failed: ' + e.message);
+  }
+}
+
+// ── Eyes ──
+
+async function eyeBlink() {
+  const pwm = parseInt(document.getElementById('eye-blink-pwm').value, 10) || 150;
+  const count = parseInt(document.getElementById('eye-blink-count').value, 10) || 1;
+  const el = document.getElementById('eyes-status');
+  el.textContent = 'blinking @ ' + pwm + '…';
+  try {
+    const r = await api('POST', '/nigel/eyes/blink', { pwm, count });
+    el.textContent = r.blinked ? ('blink done @ ' + pwm) : r.status;
+  } catch (e) {
+    el.textContent = 'blink error: ' + e.message;
+  }
+}
+
+async function eyesSquint() {
+  const el = document.getElementById('eyes-status');
+  el.textContent = 'squinting…';
+  try {
+    await api('POST', '/nigel/eyes/squint');
+    el.textContent = 'holding squint — the next blink resets it';
+  } catch (e) {
+    el.textContent = 'squint error: ' + e.message;
+  }
+}
+
+async function eyesOpen() {
+  const el = document.getElementById('eyes-status');
+  el.textContent = 'opening…';
+  try {
+    await api('POST', '/nigel/eyes/open');
+    el.textContent = 'open';
+  } catch (e) {
+    el.textContent = 'open error: ' + e.message;
+  }
+}
+
+async function emergencyStop() {
+  try { await api('POST', '/nigel/stop'); alert('Motors stopped.'); }
+  catch(e) { alert('Stop failed: ' + e.message); }
+}
+
+// ── Beak Sync settings ──
+
+async function loadBeakConfig() {
+  try {
+    const r = await api('GET', '/nigel/config');
+    const n = r.nigel || {};
+    if (n.beak_offset !== undefined) {
+      document.getElementById('bk-offset').value = Math.round(n.beak_offset * 1000);
+    }
+    if (n.beak_threshold_pct !== undefined) {
+      document.getElementById('bk-threshold').value = n.beak_threshold_pct;
+    }
+    if (n.beak_pwm !== undefined) {
+      document.getElementById('bk-pwm').value = n.beak_pwm;
+    }
+    if (n.beak_min_open_ms !== undefined) {
+      document.getElementById('bk-minopen').value = n.beak_min_open_ms;
+    }
+    if (n.beak_min_closed_ms !== undefined) {
+      document.getElementById('bk-minclosed').value = n.beak_min_closed_ms;
+    }
+    if (n.beak_min_gap_ms !== undefined) {
+      document.getElementById('bk-mingap').value = n.beak_min_gap_ms;
+    }
+    if (n.beak_proportional !== undefined) {
+      document.getElementById('bk-prop').checked = !!n.beak_proportional;
+    }
+    if (n.beak_levels !== undefined) {
+      document.getElementById('bk-levels').value = n.beak_levels;
+    }
+    if (n.beak_pwm_min !== undefined) {
+      document.getElementById('bk-pwmmin').value = n.beak_pwm_min;
+    }
+    if (n.blink_in_speech !== undefined) {
+      document.getElementById('bk-blink-in-speech').checked = !!n.blink_in_speech;
+    }
+    if (n.blink_gap_min_ms !== undefined) {
+      document.getElementById('bk-blink-gap-min').value = n.blink_gap_min_ms;
+    }
+    if (n.blink_gap_spacing_ms !== undefined) {
+      document.getElementById('bk-blink-gap-spacing').value = n.blink_gap_spacing_ms;
+    }
+    if (n.blink_in_speech_chance !== undefined) {
+      document.getElementById('bk-blink-chance').value = n.blink_in_speech_chance;
+    }
+    if (n.blink_in_speech_pwm !== undefined) {
+      document.getElementById('bk-blink-pwm').value = n.blink_in_speech_pwm;
+    }
+    syncBlinkFieldsEnabled();
+  } catch(e) {
+    console.error('Beak config load failed:', e);
+  }
+}
+
+// Grey out the placement knobs when in-speech blinking is off, so it is
+// obvious they do nothing.
+function syncBlinkFieldsEnabled() {
+  const on = document.getElementById('bk-blink-in-speech').checked;
+  ['bk-blink-gap-min', 'bk-blink-gap-spacing', 'bk-blink-chance',
+   'bk-blink-pwm'].forEach(id => {
+    const el = document.getElementById(id);
+    el.disabled = !on;
+    el.style.opacity = on ? '' : '0.45';
+  });
+}
+
+async function saveBeakConfig() {
+  // A blank field falls back to the default; a deliberate 0 must survive.
+  // `parseFloat(x) || fallback` would turn a chance of 0 back into 0.7 and
+  // silently revive the feature after you turned it down to never.
+  const num = (id, fallback) => {
+    const v = parseFloat(document.getElementById(id).value);
+    return Number.isNaN(v) ? fallback : v;
+  };
+  const body = {
+    beak_offset: parseInt(document.getElementById('bk-offset').value, 10) / 1000,
+    beak_threshold_pct: parseInt(document.getElementById('bk-threshold').value, 10),
+    beak_pwm: parseInt(document.getElementById('bk-pwm').value, 10),
+    beak_min_open_ms: parseInt(document.getElementById('bk-minopen').value, 10),
+    beak_min_closed_ms: parseInt(document.getElementById('bk-minclosed').value, 10),
+    beak_min_gap_ms: parseInt(document.getElementById('bk-mingap').value, 10),
+    beak_proportional: document.getElementById('bk-prop').checked,
+    beak_levels: parseInt(document.getElementById('bk-levels').value, 10),
+    beak_pwm_min: parseInt(document.getElementById('bk-pwmmin').value, 10),
+    blink_in_speech: document.getElementById('bk-blink-in-speech').checked,
+    blink_gap_min_ms: Math.round(num('bk-blink-gap-min', 600)),
+    blink_gap_spacing_ms: Math.round(num('bk-blink-gap-spacing', 1500)),
+    blink_in_speech_chance: num('bk-blink-chance', 0.7),
+    blink_in_speech_pwm: Math.round(num('bk-blink-pwm', 150)),
+  };
+  try {
+    await api('PUT', '/nigel/config/nigel', body);
+    const el = document.getElementById('bk-saved');
+    el.style.display = 'inline';
+    setTimeout(() => el.style.display = 'none', 2000);
+  } catch(e) {
+    alert('Save failed: ' + e.message);
+  }
+}
+
+// Quick Test plays a short clip with the three params /nigel/beak/test accepts,
+// without writing them to config. Everything else (min_gap, proportional, …)
+// comes from the saved config, so this is for iterating on timing and gape.
+async function testBeakConfig() {
+  const el = document.getElementById('bk-testing');
+  el.style.display = 'inline';
+  el.textContent = 'playing…';
+  try {
+    await api('POST', '/nigel/beak/test', {
+      beak_offset: parseInt(document.getElementById('bk-offset').value, 10) / 1000,
+      threshold_pct: parseInt(document.getElementById('bk-threshold').value, 10),
+      beak_pwm: parseInt(document.getElementById('bk-pwm').value, 10),
+      quick: true,
+    });
+    el.textContent = '✓ done';
+    setTimeout(() => { el.style.display = 'none'; }, 1500);
+  } catch(e) {
+    el.textContent = '✗ failed';
+    setTimeout(() => { el.style.display = 'none'; }, 2000);
+    alert('Beak test failed: ' + e.message);
+  }
+}
+
+// ── Talking Body ──
+
+function _tbEstimate() {
+  const i0=parseFloat(document.getElementById('tb-int-min').value)||0;
+  const i1=parseFloat(document.getElementById('tb-int-max').value)||0;
+  const d0=parseFloat(document.getElementById('tb-dur-min').value)||0;
+  const d1=parseFloat(document.getElementById('tb-dur-max').value)||0;
+  const ai=(i0+i1)/2, ad=(d0+d1)/2;
+  const el=document.getElementById('tb-estimate');
+  if (!(ai+ad)) { el.textContent='—'; return; }
+  const pct=Math.round(100*ad/(ai+ad)), per=Math.round(60/(ai+ad));
+  el.textContent = `~${per} gestures/min, moving ~${pct}% of the time`;
+}
+
+async function loadTalkBody() {
+  try {
+    const n = (await api('GET', '/nigel/config')).nigel || {};
+    const set=(id,v)=>{ if(v!==undefined) document.getElementById(id).value=v; };
+    document.getElementById('tb-enabled').checked = !!n.talk_body;
+    set('tb-int-min', n.talk_body_interval_min);
+    set('tb-int-max', n.talk_body_interval_max);
+    set('tb-pwm-min', n.talk_body_pwm_min);
+    set('tb-pwm-max', n.talk_body_pwm_max);
+    set('tb-dur-min', n.talk_body_dur_min);
+    set('tb-dur-max', n.talk_body_dur_max);
+    _tbEstimate();
+    ['tb-int-min','tb-int-max','tb-dur-min','tb-dur-max'].forEach(id =>
+      document.getElementById(id).addEventListener('input', _tbEstimate));
+  } catch(e) { console.error('talk body load failed:', e); }
+}
+
+async function saveTalkBody() {
+  const num=id=>parseFloat(document.getElementById(id).value);
+  const body = {
+    talk_body: document.getElementById('tb-enabled').checked,
+    talk_body_interval_min: num('tb-int-min'),
+    talk_body_interval_max: num('tb-int-max'),
+    talk_body_pwm_min: parseInt(document.getElementById('tb-pwm-min').value,10),
+    talk_body_pwm_max: parseInt(document.getElementById('tb-pwm-max').value,10),
+    talk_body_dur_min: num('tb-dur-min'),
+    talk_body_dur_max: num('tb-dur-max'),
+  };
+  if (body.talk_body_interval_min > body.talk_body_interval_max ||
+      body.talk_body_dur_min > body.talk_body_dur_max ||
+      body.talk_body_pwm_min > body.talk_body_pwm_max) {
+    alert('Each min must not exceed its max.');
+    return;
+  }
+  try {
+    await api('PUT', '/nigel/config/nigel', body);
+    const el=document.getElementById('tb-saved');
+    el.style.display='inline';
+    setTimeout(()=>el.style.display='none', 2000);
+    _tbEstimate();
+  } catch(e) { alert('Save failed: ' + e.message); }
+}
+
+async function testTalkBody() {
+  try { await api('POST', '/nigel/body/test?seconds=8'); }
+  catch(e) { alert('Test failed: ' + e.message); }
+}
+
+async function stopTalkBody() {
+  try { await api('POST', '/nigel/body/stop'); }
+  catch(e) { alert('Stop failed: ' + e.message); }
+}
+
+// ── Demo playback ──
+
+let _demoPoll = null;
+
+async function loadDemos() {
+  const sel = document.getElementById('demo-select');
+  try {
+    const r = await api('GET', '/nigel/demo/list');
+    sel.innerHTML = '';
+    (r.demos || []).forEach(name => {
+      const o = document.createElement('option');
+      o.value = name;
+      o.textContent = name.replace(/\.wav$/, '');
+      if (name === 'demo_full.wav') o.selected = true;
+      sel.appendChild(o);
+    });
+    if (!sel.options.length) {
+      sel.innerHTML = '<option value="">no demo WAVs found</option>';
+    }
+  } catch(e) {
+    sel.innerHTML = '<option value="">list failed</option>';
+  }
+}
+
+function _setDemoState(txt) {
+  document.getElementById('demo-state').textContent = txt;
+}
+
+async function playDemo() {
+  const name = document.getElementById('demo-select').value;
+  if (!name) return;
+  try {
+    const wantG = document.getElementById('demo-gestures').checked;
+    const r = await api('POST', '/nigel/demo/play?name=' + encodeURIComponent(name)
+                        + '&gestures=' + (wantG ? 'true' : 'false'));
+    // Report what the body will actually do. Without this a demo with silently
+    // skipped gestures looks identical to one with none scheduled.
+    let note = 'playing ' + name;
+    if (!wantG) {
+      note += ' — gestures off';
+    } else if (r.gesture_note) {
+      note += ' — no gestures: ' + r.gesture_note;
+    } else {
+      note += ' — ' + r.gestures + ' gesture' + (r.gestures === 1 ? '' : 's');
+      if (r.gestures_dropped) note += ', ' + r.gestures_dropped + ' dropped (too crowded)';
+    }
+    _setDemoState(note);
+    if (_demoPoll) clearInterval(_demoPoll);
+    _demoPoll = setInterval(async () => {
+      try {
+        const s = await api('GET', '/nigel/demo/status');
+        if (!s.playing) {
+          clearInterval(_demoPoll); _demoPoll = null;
+          _setDemoState('idle');
+        }
+      } catch(e) { clearInterval(_demoPoll); _demoPoll = null; }
+    }, 1000);
+  } catch(e) {
+    _setDemoState('error');
+    alert('Play failed: ' + e.message);
+  }
+}
+
+async function stopDemo() {
+  try {
+    await api('POST', '/nigel/audio/stop');
+    if (_demoPoll) { clearInterval(_demoPoll); _demoPoll = null; }
+    _setDemoState('stopped');
+  } catch(e) {
+    alert('Stop failed: ' + e.message);
+  }
+}
+
+// ── Switch Test ──
+
+let _swtPoll = null;
+const _SWT_ROWS = [
+  ['eye_open',   'Eye open pulser (GPIO 32)'],
+  ['eye_closed', 'Eye closed (GPIO 25)'],
+  ['body_limit', 'Body limit (GPIO 33)'],
+];
+const _SWT_ICON = { ok: '✅', low: '⚠️', fail: '❌' };
+
+function _renderSwtResults(results) {
+  const el = document.getElementById('swt-results');
+  if (!results || !Object.keys(results).length) { el.innerHTML = ''; return; }
+  el.innerHTML = _SWT_ROWS.filter(([key]) => results[key]).map(([key, label]) => {
+    const r = results[key];
+    const observed = key === 'body_limit'
+      ? 'fwd ' + r.observed_fwd + ' / bwd ' + r.observed_bwd
+      : String(r.observed);
+    return '<div style="margin-bottom:4px;">' + (_SWT_ICON[r.verdict] || '?') + ' ' + label +
+      ' — <b>' + observed + '</b> <span class="muted">(expected ' + r.expected + ')</span></div>';
+  }).join('');
+}
+
+async function runSwitchTest() {
+  const btn = document.getElementById('swt-run');
+  const state = document.getElementById('swt-state');
+  btn.disabled = true;  // close the double-click window before the POST is even sent
+  try {
+    await api('POST', '/nigel/switchtest/start');
+  } catch (e) {
+    btn.disabled = false;
+    alert('Start failed: ' + e.message);
+    return;
+  }
+  document.getElementById('swt-results').innerHTML = '';
+  document.getElementById('swt-log-wrap').style.display = 'none';
+  state.textContent = 'starting…';
+  if (_swtPoll) clearInterval(_swtPoll);
+  _swtPoll = setInterval(async () => {
+    try {
+      const s = await api('GET', '/nigel/switchtest/status');
+      state.textContent = s.state === 'running' ? 'Running: ' + s.phase + '…'
+        : s.state === 'error' ? 'error: ' + s.error
+        : s.state;
+      _renderSwtResults(s.results);
+      if (s.state !== 'running') {
+        clearInterval(_swtPoll); _swtPoll = null;
+        btn.disabled = false;
+        if (s.log && s.log.length) {
+          document.getElementById('swt-log').textContent = s.log.join('\n');
+          document.getElementById('swt-log-wrap').style.display = 'block';
+        }
+      }
+    } catch (e) {
+      clearInterval(_swtPoll); _swtPoll = null;
+      btn.disabled = false;
+      state.textContent = 'status poll failed: ' + e.message;
+    }
+  }, 1000);
+}
+
+// ── Config ──
+
+async function loadConfig() {
+  try {
+    const c = await api('GET', '/nigel/config');
+    // Beak sync sliders
+    const av = c.nigel.audio_volume;
+    document.getElementById('bs-volume').value = av;
+    document.getElementById('bs-volume-val').textContent = av.toFixed(2);
+    // Timeouts
+    document.getElementById('cfg-idle-timeout').value = Math.round(c.timeouts.idle / 60);
+    document.getElementById('cfg-annoying-timeout').value = Math.round(c.timeouts.annoying / 60);
+  } catch(e) { /* ignore */ }
+}
+
+// ── Audio (volume slider with auto-save)
+
+// Live slider value display
+document.getElementById('bs-volume').addEventListener('input', function() {
+  document.getElementById('bs-volume-val').textContent = parseFloat(this.value).toFixed(2);
+});
+
+// Volume auto-save: debounce 500ms after the user stops dragging.
+// Persists to nigel.conf so the next playback picks up the new value.
+let _volumeSaveTimer = null;
+async function _autoSaveVolume() {
+  const body = {
+    audio_volume: parseFloat(document.getElementById('bs-volume').value),
+  };
+  try {
+    await api('PUT', '/nigel/config/nigel', body);
+    // Show a brief inline indicator so the user knows it persisted
+    const el = document.getElementById('bs-volume-saved');
+    if (el) {
+      el.style.display = 'inline';
+      setTimeout(() => { el.style.display = 'none'; }, 1200);
+    }
+  } catch(e) {
+    console.error('Volume auto-save failed:', e);
+  }
+}
+document.getElementById('bs-volume').addEventListener('input', function() {
+  clearTimeout(_volumeSaveTimer);
+  _volumeSaveTimer = setTimeout(_autoSaveVolume, 500);
+});
+
+// ── Run Routine ──
+
+async function loadRoutines() {
+  const sel = document.getElementById('routine-select');
+  const status = document.getElementById('routine-status');
+  try {
+    const data = await api('GET', '/nigel/routines');
+    const list = data.routines || [];
+    sel.innerHTML = '';
+    list.forEach(name => {
+      const opt = document.createElement('option');
+      opt.value = name;
+      opt.textContent = name;
+      sel.appendChild(opt);
+    });
+    status.textContent = `${list.length} routines loaded`;
+  } catch(e) {
+    status.textContent = '✗ failed to load routines: ' + e.message;
+    status.style.color = 'var(--danger)';
+  }
+}
+
+async function runRoutine() {
+  const sel = document.getElementById('routine-select');
+  const status = document.getElementById('routine-status');
+  const name = sel.value;
+  if (!name) {
+    status.textContent = '✗ no routine selected';
+    status.style.color = 'var(--danger)';
+    return;
+  }
+  status.textContent = `▶ ${name} fired…`;
+  status.style.color = 'var(--text-muted)';
+  try {
+    await api('POST', `/nigel/routine/${encodeURIComponent(name)}`);
+    status.textContent = `✓ ${name} called`;
+    setTimeout(() => { status.textContent = ''; }, 2000);
+  } catch(e) {
+    status.textContent = `✗ ${name} failed: ${e.message}`;
+    status.style.color = 'var(--danger)';
+  }
+}
+
+async function saveConfig() {
+  try {
+    const it = parseInt(document.getElementById('cfg-idle-timeout').value) * 60;
+    const at = parseInt(document.getElementById('cfg-annoying-timeout').value) * 60;
+    await api('PUT', '/nigel/config/timeouts', { idle: it, annoying: at });
+    const el = document.getElementById('cfg-saved');
+    el.style.display = 'inline';
+    setTimeout(() => el.style.display = 'none', 2000);
+  } catch(e) {
+    alert('Save failed: ' + e.message);
+  }
+}
+
+// ── Daemon Tuning ──
+
+let _tuningMode = 'idle';
+
+function setTuningMode(mode) {
+  _tuningMode = mode;
+  document.querySelectorAll('.tuning-tab').forEach(t => {
+    t.classList.toggle('active', t.dataset.mode === mode);
+  });
+  // Show/hide mode-specific rows
+  const isAnnoying = mode === 'annoying';
+  document.getElementById('dt-twitch-row').style.display = isAnnoying ? 'none' : '';
+  document.getElementById('dt-squawk-row').style.display = isAnnoying ? '' : 'none';
+  document.getElementById('dt-twitch-advanced').style.display = isAnnoying ? 'none' : '';
+  document.getElementById('dt-annoying-extras').style.display = isAnnoying ? '' : 'none';
+  loadDaemonConfig();
+}
+
+document.getElementById('tuning-tabs').addEventListener('click', (e) => {
+  const tab = e.target.closest('.tuning-tab');
+  if (tab) setTuningMode(tab.dataset.mode);
+});
+
+function toggleAdvanced() {
+  const section = document.getElementById('dt-advanced');
+  const body = document.getElementById('dt-advanced-body');
+  const open = body.style.display !== 'none';
+  body.style.display = open ? 'none' : '';
+  section.classList.toggle('open', !open);
+}
+
+// Map: field name -> element id or {idle,annoying} mapping
+const _daemonFieldMap = {
+  // Idle fields
+  shift_pwm_min:       {idle: 'dt-shift-min',    annoying: 'dt-shift-min'},
+  shift_pwm_max:       {idle: 'dt-shift-max',    annoying: 'dt-shift-max'},
+  shift_dur_min:       {idle: 'dt-shift-dur-min', annoying: 'dt-shift-dur-min'},
+  shift_dur_max:       {idle: 'dt-shift-dur-max', annoying: 'dt-shift-dur-max'},
+  blink_pwm:           {idle: 'dt-blink-pwm',    annoying: 'dt-blink-pwm'},
+  squint_pwm:          {idle: 'dt-squint-pwm',      annoying: 'dt-squint-pwm'},
+  squint_chance:       {idle: 'dt-squint-chance',   annoying: 'dt-squint-chance'},
+  squint_hold_min:     {idle: 'dt-squint-hold-min', annoying: 'dt-squint-hold-min'},
+  squint_hold_max:     {idle: 'dt-squint-hold-max', annoying: 'dt-squint-hold-max'},
+  blink_interval_min:  {idle: 'dt-blink-min',    annoying: 'dt-blink-min'},
+  blink_interval_max:  {idle: 'dt-blink-max',    annoying: 'dt-blink-max'},
+  body_interval_min:   {idle: 'dt-body-min',     annoying: 'dt-body-min'},
+  body_interval_max:   {idle: 'dt-body-max',     annoying: 'dt-body-max'},
+  double_blink_chance: {idle: 'dt-double-blink', annoying: 'dt-double-blink'},
+  // Idle-only
+  twitch_pwm:          {idle: 'dt-twitch-pwm'},
+  twitch_dur:          {idle: 'dt-twitch-dur'},
+  twitch_interval_min: {idle: 'dt-twitch-min'},
+  twitch_interval_max: {idle: 'dt-twitch-max'},
+  // Idle gesture vocabulary. The old Fwd/Bwd/Dbl trio was mapped to annoying
+  // as well, but AnnoyingConfig has no such fields (it uses aggressive_*/
+  // gentle_*), so that half never did anything.
+  gesture_flourish_weight:    {idle: 'dt-g-flourish'},
+  gesture_bow_weight:         {idle: 'dt-g-bow'},
+  gesture_look_around_weight: {idle: 'dt-g-look'},
+  gesture_duck_weight:        {idle: 'dt-g-duck'},
+  gesture_cooldown_s:         {idle: 'dt-g-cooldown'},
+  gesture_beat_size_max:      {idle: 'dt-g-beatmax'},
+  gesture_travel_scale:       {idle: 'dt-g-travel'},
+  gesture_pwm_min:            {idle: 'dt-g-pwm-min'},
+  gesture_pwm_max:            {idle: 'dt-g-pwm-max'},
+  // Annoying-only
+  audio_interval_min:  {annoying: 'dt-squawk-min'},
+  audio_interval_max:  {annoying: 'dt-squawk-max'},
+  burst_count_min:     {annoying: 'dt-burst-cnt-min'},
+  burst_count_max:     {annoying: 'dt-burst-cnt-max'},
+  burst_pwm:           {annoying: 'dt-burst-pwm'},
+  burst_dur:           {annoying: 'dt-burst-dur'},
+  aggressive_weight:   {annoying: 'dt-agg-weight'},
+  aggressive_forward_chance:  {annoying: 'dt-agg-fwd'},
+  aggressive_backward_chance: {annoying: 'dt-agg-bwd'},
+  aggressive_burst_chance:    {annoying: 'dt-agg-brst'},
+  gentle_forward_chance:  {annoying: 'dt-gen-fwd'},
+  gentle_backward_chance: {annoying: 'dt-gen-bwd'},
+  gentle_double_chance:   {annoying: 'dt-gen-dbl'},
+};
+
+async function loadDaemonConfig() {
+  try {
+    const path = `/nigel/config/${_tuningMode}`;
+    const cfg = await api('GET', path);
+    for (const [key, map] of Object.entries(_daemonFieldMap)) {
+      const elId = typeof map === 'string' ? map : map[_tuningMode];
+      if (!elId) continue;
+      const el = document.getElementById(elId);
+      if (el && cfg[key] !== undefined) {
+        el.value = cfg[key];
+      }
+    }
+  } catch(e) { /* ignore */ }
+}
+
+async function saveDaemonConfig() {
+  try {
+    const path = `/nigel/config/${_tuningMode}`;
+    // Read all fields
+    const body = {};
+    for (const [key, map] of Object.entries(_daemonFieldMap)) {
+      const elId = typeof map === 'string' ? map : map[_tuningMode];
+      if (!elId) continue;
+      const el = document.getElementById(elId);
+      if (el && el.value !== '') {
+        body[key] = el.value.includes('.') ? parseFloat(el.value) : parseInt(el.value);
+      }
+    }
+    await api('PUT', path, body);
+    const el = document.getElementById('dt-saved');
+    el.style.display = 'inline';
+    setTimeout(() => el.style.display = 'none', 2000);
+  } catch(e) {
+    alert('Save failed: ' + e.message);
+  }
+}
+
+async function restartDaemon() {
+  const btn = document.getElementById('dt-restart-btn');
+  btn.disabled = true;
+  try {
+    const r = await api('POST', '/nigel/daemon/restart');
+    document.getElementById('dt-saved').style.display = 'inline';
+    document.getElementById('dt-saved').textContent = '✓ restarted';
+    setTimeout(() => { document.getElementById('dt-saved').style.display = 'none'; document.getElementById('dt-saved').textContent = '✓ saved'; }, 2000);
+    refreshStatus();
+  } catch(e) {
+    alert('Restart failed: ' + e.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// ── Auto Modes ──
+
+let _autoSchemas = {};
+let _availablePools = [];
+let _currentSchemaName = '';
+
+function $id(id) { return document.getElementById(id); }
+
+async function loadAutoModes() {
+  try {
+    // Load available pools first
+    const poolsRes = await api('GET', '/nigel/config/auto-modes/available-pools');
+    _availablePools = poolsRes.pools || [];
+
+    // Load schema config
+    const cfg = await api('GET', '/nigel/config/auto-modes');
+    _autoSchemas = cfg.schemas || {};
+
+    // Build schema selector
+    const sel = $id('am-schema-select');
+    const currentVal = sel.value;
+    sel.innerHTML = '<option value="">-- Select Schema --</option>';
+    for (const [key, schema] of Object.entries(_autoSchemas)) {
+      sel.innerHTML += `<option value="${key}">${schema.label || key}</option>`;
+    }
+    if (currentVal && _autoSchemas[currentVal]) sel.value = currentVal;
+
+    // Check if auto mode is active
+    const daemon = await api('GET', '/nigel/daemon');
+    if (daemon.auto_running && daemon.auto_schema) {
+      $id('am-active-indicator').style.display = '';
+      $id('am-active-name').textContent = daemon.auto_schema;
+    } else {
+      $id('am-active-indicator').style.display = 'none';
+    }
+  } catch(e) { /* ignore */ }
+}
+
+$id('am-schema-select').addEventListener('change', function() {
+  const name = this.value;
+  if (!name) {
+    $id('am-editor').style.display = 'none';
+    $id('am-delete-btn').disabled = true;
+    return;
+  }
+  const schema = _autoSchemas[name];
+  if (schema) {
+    _currentSchemaName = name;
+    populateEditor(name, schema);
+    $id('am-editor').style.display = '';
+    $id('am-delete-btn').disabled = false;
+  }
+});
+
+function populateEditor(name, schema) {
+  $id('am-name').value = name;
+  $id('am-label').value = schema.label || '';
+  $id('am-int-min').value = schema.routine_interval_min || 60;
+  $id('am-int-max').value = schema.routine_interval_max || 300;
+  $id('am-pwm-min').value = schema.motor_pwm_min || 80;
+  $id('am-pwm-max').value = schema.motor_pwm_max || 200;
+  $id('am-dur-min').value = schema.motor_dur_min || 0.3;
+  $id('am-dur-max').value = schema.motor_dur_max || 1.5;
+  $id('am-blink-min').value = schema.blink_interval_min || 8;
+  $id('am-blink-max').value = schema.blink_interval_max || 20;
+  $id('am-blink-double').value = schema.double_blink_chance ?? 0.15;
+  $id('am-blink-pwm').value = schema.blink_pwm || 150;
+  $id('am-squint-chance').value = schema.squint_chance ?? 0.15;
+  $id('am-squint-pwm').value = schema.squint_pwm ?? 120;
+  $id('am-squint-hold-min').value = schema.squint_hold_min ?? 1.5;
+  $id('am-squint-hold-max').value = schema.squint_hold_max ?? 4.0;
+  $id('am-squint-after-routine').value = schema.squint_after_routine_chance ?? 0.30;
+  $id('am-timeout').value = Math.round((schema.timeout || 3600) / 60);
+  $id('am-fallback').value = schema.fallback || 'idle';
+
+  // Routines
+  const container = $id('am-routines');
+  container.innerHTML = '';
+  (schema.routines || []).forEach(r => addRoutineRow(r.pool, r.label || '', r.weight));
+
+  $id('am-delete-btn').disabled = false;
+}
+
+function addRoutineRow(pool, label, weight) {
+  const container = $id('am-routines');
+  const row = document.createElement('div');
+  row.style.cssText = 'display:flex; gap:6px; align-items:center; margin-bottom:6px;';
+
+  const poolOpts = _availablePools.map(p =>
+    `<option value="${p.pool}" ${p.pool === pool ? 'selected' : ''}>${p.label}</option>`
+  ).join('');
+
+  row.innerHTML = `
+    <select style="flex:1;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:4px 6px;color:var(--text);font-family:inherit;font-size:0.76rem;">
+      ${poolOpts}
+    </select>
+    <input type="number" min="0" max="1" step="0.05" value="${weight || 1.0}"
+      style="width:56px;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:4px 6px;color:var(--text);font-family:inherit;font-size:0.76rem;text-align:center;"
+      title="Weight (higher = more frequent)">
+    <button onclick="this.parentElement.remove()"
+      style="background:none;border:1px solid var(--danger);color:var(--danger);border-radius:4px;cursor:pointer;padding:2px 8px;font-size:0.7rem;">X</button>
+  `;
+  container.appendChild(row);
+}
+
+function addAutoSchema() {
+  // Clear editor for a new schema
+  $id('am-name').value = '';
+  $id('am-label').value = '';
+  $id('am-routines').innerHTML = '';
+  $id('am-int-min').value = 60;
+  $id('am-int-max').value = 300;
+  $id('am-pwm-min').value = 80;
+  $id('am-pwm-max').value = 200;
+  $id('am-dur-min').value = 0.3;
+  $id('am-dur-max').value = 1.5;
+  $id('am-blink-min').value = 8;
+  $id('am-blink-max').value = 20;
+  $id('am-blink-double').value = 0.15;
+  $id('am-blink-pwm').value = 150;
+  $id('am-squint-chance').value = 0.15;
+  $id('am-squint-pwm').value = 120;
+  $id('am-squint-hold-min').value = 1.5;
+  $id('am-squint-hold-max').value = 4.0;
+  $id('am-squint-after-routine').value = 0.30;
+  $id('am-timeout').value = 60;
+  $id('am-fallback').value = 'idle';
+  $id('am-editor').style.display = '';
+  $id('am-delete-btn').disabled = true;
+  _currentSchemaName = '';
+  $id('am-name').focus();
+}
+
+function readAutoSchemaFromForm() {
+  const name = $id('am-name').value.trim();
+  const label = $id('am-label').value.trim() || name;
+  const routines = [];
+  const rows = $id('am-routines').querySelectorAll('div');
+  rows.forEach(row => {
+    const select = row.querySelector('select');
+    const weightInput = row.querySelector('input[type="number"]');
+    if (select && weightInput && select.value) {
+      routines.push({
+        pool: select.value,
+        label: select.options[select.selectedIndex].text,
+        weight: parseFloat(weightInput.value) || 1.0,
+      });
+    }
+  });
+  return {
+    name,
+    schema: {
+      label,
+      timeout: (parseInt($id('am-timeout').value) || 60) * 60,
+      fallback: $id('am-fallback').value,
+      routine_interval_min: parseInt($id('am-int-min').value) || 60,
+      routine_interval_max: parseInt($id('am-int-max').value) || 300,
+      motor_pwm_min: parseInt($id('am-pwm-min').value) || 80,
+      motor_pwm_max: parseInt($id('am-pwm-max').value) || 200,
+      motor_dur_min: parseFloat($id('am-dur-min').value) || 0.3,
+      motor_dur_max: parseFloat($id('am-dur-max').value) || 1.5,
+      blink_interval_min: parseInt($id('am-blink-min').value) || 8,
+      blink_interval_max: parseInt($id('am-blink-max').value) || 20,
+      double_blink_chance: parseFloat($id('am-blink-double').value) || 0.15,
+      blink_pwm: parseInt($id('am-blink-pwm').value) || 150,
+      squint_chance: parseFloat($id('am-squint-chance').value) || 0,
+      squint_pwm: parseInt($id('am-squint-pwm').value) || 120,
+      squint_hold_min: parseFloat($id('am-squint-hold-min').value) || 1.5,
+      squint_hold_max: parseFloat($id('am-squint-hold-max').value) || 4.0,
+      squint_after_routine_chance: parseFloat($id('am-squint-after-routine').value) || 0,
+      routines,
+    }
+  };
+}
+
+async function saveAutoSchema() {
+  const { name, schema } = readAutoSchemaFromForm();
+  if (!name) { alert('Schema name is required'); return; }
+
+  _autoSchemas[name] = schema;
+  const cfg = { schemas: _autoSchemas, active_schema: null };
+  try {
+    await api('PUT', '/nigel/config/auto-modes', cfg);
+    _currentSchemaName = name;
+    $id('am-saved').style.display = 'inline';
+    setTimeout(() => $id('am-saved').style.display = 'none', 2000);
+    loadAutoModes();
+    // Re-select this schema after reload
+    $id('am-schema-select').value = name;
+  } catch(e) {
+    alert('Save failed: ' + e.message);
+  }
+}
+
+async function deleteAutoSchema() {
+  const name = _currentSchemaName || $id('am-schema-select').value;
+  if (!name || !_autoSchemas[name]) return;
+  if (!confirm(`Delete schema "${name}"?`)) return;
+
+  delete _autoSchemas[name];
+  const cfg = { schemas: _autoSchemas, active_schema: null };
+  try {
+    await api('PUT', '/nigel/config/auto-modes', cfg);
+    $id('am-editor').style.display = 'none';
+    $id('am-delete-btn').disabled = true;
+    loadAutoModes();
+  } catch(e) {
+    alert('Delete failed: ' + e.message);
+  }
+}
+
+async function activateAutoSchema() {
+  const { name, schema } = readAutoSchemaFromForm();
+  if (!name) { alert('Schema name is required'); return; }
+
+  // Save first
+  _autoSchemas[name] = schema;
+  await api('PUT', '/nigel/config/auto-modes', { schemas: _autoSchemas, active_schema: name });
+
+  try {
+    await api('POST', '/nigel/config/auto-modes/activate?name=' + encodeURIComponent(name));
+    $id('am-active-indicator').style.display = '';
+    $id('am-active-name').textContent = name;
+    refreshStatus();
+  } catch(e) {
+    alert('Activation failed: ' + e.message);
+  }
+}
+
+async function deactivateAutoSchema() {
+  try {
+    await api('POST', '/nigel/config/auto-modes/deactivate');
+    $id('am-active-indicator').style.display = 'none';
+    refreshStatus();
+  } catch(e) {
+    alert('Deactivation failed: ' + e.message);
+  }
+}
+
+// Fires the schema's blink PWM through the firmware-counted primitive — the
+// same path the auto daemon uses, so what you hear on Test Blink is what the
+// mode will do. (Was POST /nigel/auto/test-blink, a blind host-timed run.)
+async function testBlink() {
+  const pwm = parseInt($id('am-blink-pwm').value) || 150;
+  try {
+    await api('POST', '/nigel/eyes/blink', { pwm, count: 1 });
+  } catch(e) {
+    alert('Blink test failed: ' + e.message);
+  }
+}
+
+// ── Init ──
+
+refreshStatus();
+loadConfig();
+loadDaemonConfig();
+loadAutoModes();
+loadRoutines();
+loadDemos();
+loadBeakConfig();
+loadTalkBody();
+setInterval(refreshStatus, 5000);
+
+// Force refresh when tab becomes visible (catches mobile/background throttling)
+document.addEventListener('visibilitychange', function() {
+  if (!document.hidden) refreshStatus();
+});
+</script>
+</body>
+</html>

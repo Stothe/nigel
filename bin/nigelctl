@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# nigelctl — thin HTTP client for Nigel API
+# Usage:
+#   nigelctl                   — show status
+#   nigelctl mode              — show current mode
+#   nigelctl mode <name>       — switch mode
+#   nigelctl status            — full status
+#   nigelctl touch             — refresh activity timestamp
+#   nigelctl pause             — pause idle daemon
+#   nigelctl resume            — resume idle daemon
+#   nigelctl motor <json>      — send motor command
+#   nigelctl stop              — emergency stop both motors
+#   nigelctl config            — show config
+#   nigelctl config nigel <j>  — update nigel.conf
+#   nigelctl config timeouts <j>  — update timeouts.conf
+#   nigelctl daemon            — show daemon status
+
+API_BASE="${NIGEL_API:-http://localhost:8500}"
+
+usage() {
+    sed -n '2,/^$/s/^# //p' "$0"
+}
+
+cmd_mode() {
+    if [ -n "${1:-}" ]; then
+        curl -s -X POST "$API_BASE/nigel/mode?mode=$1"
+    else
+        curl -s "$API_BASE/nigel/mode"
+    fi
+    echo
+}
+
+cmd_status() {
+    curl -s "$API_BASE/nigel/status" | python3 -m json.tool 2>/dev/null || curl -s "$API_BASE/nigel/status"
+}
+
+cmd_touch() {
+    curl -s -X POST "$API_BASE/nigel/touch"
+    echo
+}
+
+cmd_pause() {
+    curl -s -X POST "$API_BASE/nigel/daemon/pause"
+    echo
+}
+
+cmd_resume() {
+    curl -s -X POST "$API_BASE/nigel/daemon/resume"
+    echo
+}
+
+cmd_motor() {
+    if [ -z "${1:-}" ]; then
+        echo "Usage: nigelctl motor <json>" >&2
+        echo "  e.g. nigelctl motor '{\"motor\":1,\"direction\":\"forward\",\"speed\":100}'" >&2
+        exit 1
+    fi
+    curl -s -X POST "$API_BASE/nigel/motor" -H "Content-Type: application/json" -d "$1"
+    echo
+}
+
+cmd_stop() {
+    curl -s -X POST "$API_BASE/nigel/stop"
+    echo
+}
+
+cmd_config() {
+    local sub="${1:-}"
+    shift 2>/dev/null || true
+    if [ "$sub" = "nigel" ] && [ -n "${1:-}" ]; then
+        curl -s -X PUT "$API_BASE/nigel/config/nigel" -H "Content-Type: application/json" -d "$1"
+        echo
+    elif [ "$sub" = "timeouts" ] && [ -n "${1:-}" ]; then
+        curl -s -X PUT "$API_BASE/nigel/config/timeouts" -H "Content-Type: application/json" -d "$1"
+        echo
+    else
+        curl -s "$API_BASE/nigel/config" | python3 -m json.tool 2>/dev/null || curl -s "$API_BASE/nigel/config"
+    fi
+}
+
+cmd_daemon() {
+    curl -s "$API_BASE/nigel/daemon"
+    echo
+}
+
+case "${1:-status}" in
+    mode|m)       cmd_mode "${2:-}" ;;
+    status|st)    cmd_status ;;
+    touch)        cmd_touch ;;
+    pause)        cmd_pause ;;
+    resume)       cmd_resume ;;
+    motor)        cmd_motor "${2:-}" ;;
+    stop)         cmd_stop ;;
+    config|c)     cmd_config "${2:-}" "${3:-}" ;;
+    daemon)       cmd_daemon ;;
+    --help|-h)    usage ;;
+    *)
+        echo "Unknown command: $1" >&2
+        echo "Try: nigelctl mode|status|touch|pause|resume|motor|stop|config|daemon" >&2
+        exit 1
+        ;;
+esac

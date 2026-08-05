@@ -1,0 +1,993 @@
+#!/bin/bash
+# ask-bird — Dell thin client for Nigel the Bartender Bird
+# Multi-path: drink cache (instant) + shitlist intercept + recommend pool + local LLM
+# Ctrl+C kills audio immediately.
+# Phase 2a: All Tier 3 processing now local (no Mac dependency)
+
+export PATH="$HOME/.hermes-venv/bin:$HOME/.local/bin:$PATH"
+# The absolute path resolves only on the Dell, where pool.sh is deployed to
+# ~/.local/bin/. The source of truth is bin/pool.sh, so point shellcheck there
+# and it can actually lint the file instead of skipping it. Directives must sit
+# immediately BEFORE the source to apply to it.
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=pool.sh
+source /home/steve/.local/bin/pool.sh
+CACHE_DIR="$HOME/.nigel_cache"
+CACHE_INDEX="$CACHE_DIR/cache_index.json"
+RECOMMEND_CACHE="$CACHE_DIR/recommend_cache.json"
+SMALLTALK_DIR="$HOME/.nigel_cache"
+MODE_FILE="$HOME/.nigel_cache/mode"
+
+# When NIGEL_ASK_TEXT_ONLY=1, dispatch still runs (routines, caches, DB, LLM)
+# but generates no audio and drives no motors — used by the Mac dev API to
+# fetch real answer text over SSH without ever making noise on this box.
+# Shadowing these as functions (not editing every call site) means new
+# beakplay/nigel-voice/speak-pi call sites added later are covered for free.
+beakplay() {
+    [ "$NIGEL_ASK_TEXT_ONLY" = "1" ] && return 0
+    command beakplay "$@"
+}
+
+speak-pi() {
+    [ "$NIGEL_ASK_TEXT_ONLY" = "1" ] && return 0
+    command speak-pi "$@"
+}
+
+nigel-voice() {
+    [ "$NIGEL_ASK_TEXT_ONLY" = "1" ] && return 0
+    # Render into THIS invocation's private WAV (see BIRD_OUT_WAV below), not
+    # the shared /tmp/bird_out.wav default. Scoped to the command, not
+    # exported: children (pool refreshers etc.) must not inherit it and
+    # render their own output over our answer.
+    NIGEL_VOICE_OUT="$BIRD_OUT_WAV" command nigel-voice "$@"
+}
+
+NIGEL_API_URL="${NIGEL_API_URL:-http://127.0.0.1:8500}"
+
+# Is the API reachable? Every call site below runs inside a `&` subshell, so
+# there is nothing to cache into — this probes fresh each time, off the critical
+# path.
+api_up() {
+    curl -s -o /dev/null -m 2 "$NIGEL_API_URL/nigel/ping" 2>/dev/null
+}
+
+# Cut the line HARD. Playback is serialized API-side now, so killing the shell
+# that requested a sound no longer stops the sound — the API keeps playing what
+# it already accepted and everything queued behind it still comes out. This
+# kills the in-flight clip mid-word AND drains the queue: right for Ctrl+C,
+# too abrupt for the answer path (see audio_drain).
+audio_stop() {
+    [ "$NIGEL_ASK_TEXT_ONLY" = "1" ] && return 0
+    curl -s -o /dev/null -m 5 -X POST "$NIGEL_API_URL/nigel/audio/stop" 2>/dev/null
+}
+
+# Cut the line POLITELY. Drops everything queued but lets the clip already out
+# of the beak finish naturally — the answer is requested right after and queues
+# in behind it. Used when the LLM returns mid-stall: audio_stop here chopped
+# the stalling talk off mid-word, audible as Nigel cutting himself off.
+audio_drain() {
+    [ "$NIGEL_ASK_TEXT_ONLY" = "1" ] && return 0
+    curl -s -o /dev/null -m 5 -X POST "$NIGEL_API_URL/nigel/audio/drain" 2>/dev/null
+}
+
+body_anim() {
+    [ "$NIGEL_ASK_TEXT_ONLY" = "1" ] && return 0
+    # beakplay goes through the API now, and the API runs its own talking-body
+    # loop on motor1 for the length of every utterance. Running this as well
+    # would put two things on the same motor sending opposing direction and stop
+    # commands. When the API is up it owns the body; this is the fallback for
+    # when it is not, where beakplay has degraded to plain paplay and nothing
+    # else is moving the bird.
+    api_up && return 0
+    python3 ~/.local/bin/nigel_body_anim.py "$@"
+}
+
+# audio_stop as well as the job kill: the sound is played by the API now, so
+# killing our own children no longer silences the bird.
+shut_up() { echo " stopping"; kill "$(jobs -p)" 2>/dev/null; audio_stop; exit 0; }
+trap shut_up SIGINT SIGTERM
+
+# Idle animation daemon lifecycle
+# Uses SIGSTOP/SIGCONT to pause/resume without killing the daemon,
+# avoiding TCP reconnect overhead on every question cycle.
+IDLE_PID=""
+
+NIGEL_IDLE_PID_FILE="/tmp/nigel_idle.pid"
+
+read_idle_pid() {
+    if [ -f "$NIGEL_IDLE_PID_FILE" ]; then
+        cat "$NIGEL_IDLE_PID_FILE" 2>/dev/null
+    fi
+}
+
+kill_idle() {
+    local pid="${IDLE_PID:-$(read_idle_pid)}"
+    [ -n "$pid" ] && kill "$pid" 2>/dev/null
+    IDLE_PID=""
+    rm -f "$NIGEL_IDLE_PID_FILE"
+}
+
+pause_idle() {
+    local pid="${IDLE_PID:-$(read_idle_pid)}"
+    [ -n "$pid" ] && kill -STOP "$pid" 2>/dev/null
+}
+
+resume_idle() {
+    local pid="${IDLE_PID:-$(read_idle_pid)}"
+    [ -n "$pid" ] && kill -CONT "$pid" 2>/dev/null
+    IDLE_PID="$pid"
+}
+
+start_idle() {
+    local pid
+    pid="${IDLE_PID:-$(read_idle_pid)}"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        IDLE_PID="$pid"
+        return 0
+    fi
+    IDLE_PID=""
+    rm -f "$NIGEL_IDLE_PID_FILE"
+    # nigel_idle was removed from the repo when the idle daemon moved into
+    # nigel_api/daemon_manager.py; it survives only as a stale copy in
+    # ~/.local/bin on the current Dell. When the API is running it owns idle
+    # animation and this standalone daemon must NOT also run — they share
+    # motor2 and would fight over the beak. So this is best-effort: launch it
+    # if it is there, and otherwise leave idle animation to the API.
+    local idle_bin="${NIGEL_IDLE_BIN:-$HOME/.local/bin/nigel_idle}"
+    if [ ! -f "$idle_bin" ]; then
+        return 0
+    fi
+    nohup python3 "$idle_bin" quiet > /dev/null 2>&1 &
+    IDLE_PID=$!
+    echo "$IDLE_PID" > "$NIGEL_IDLE_PID_FILE"
+}
+
+# --- Mode helpers ---
+get_mode() {
+    if [ -f "$MODE_FILE" ]; then
+        cat "$MODE_FILE"
+    else
+        echo "awake"
+    fi
+}
+
+set_mode() {
+    local new="$1"
+    # Delegate to nigelctl for daemon management
+    nigelctl mode "$new" > /dev/null 2>&1
+    case "$new" in
+        interactive) speak-pi "Right then. Back in business." ;;
+        idle)        speak-pi "Going quiet. Just watching." ;;
+        silent)      speak-pi "Night night." ;;
+    esac
+}
+
+# --- Mode command dispatch (highest priority) ---
+handle_mode_command() {
+    local question="$1"
+    local lower
+    # Normalize: lowercase, strip sentence punctuation, squeeze/trim spaces.
+    # sed instead of xargs — xargs chokes on apostrophes ("what's up") and
+    # produced an empty string plus stderr noise for any quoted input.
+    lower=$(echo "$question" | tr '[:upper:]' '[:lower:]' | sed 's/[?.!,]//g; s/  */ /g; s/^ *//; s/ *$//')
+
+    # Strip leading vocatives/politeness, repeatedly, so the most natural
+    # spoken forms ("nigel wake up", "please go to sleep", "hey nigel please
+    # wake up") reduce to the bare command before matching.
+    local prev=""
+    while [ "$lower" != "$prev" ]; do
+        prev="$lower"
+        lower="${lower#nigel }"
+        lower="${lower#hey }"
+        lower="${lower#please }"
+    done
+
+    # Anchored phrases only. These used to be substring matches (*"idle"*,
+    # *"wake"*), which swallowed real questions as silent mode flips:
+    # "Are you awake?" matched *"wake"* and no-opped, and any question
+    # containing "idle" put the bird to sleep. Command phrases tolerate
+    # trailing words on BOTH sides ("wake up now", "go to sleep now") —
+    # only the leading anchor is what stops question-swallowing.
+    case "$lower" in
+        "idle"|"idle mode"*|"go idle"*|"go to sleep"*|"quiet"*|"just watch"*)
+            set_mode "idle"
+            return 0
+            ;;
+        "wake"|"wake up"*|"come back"*|"back in business"*)
+            local cur
+            cur=$(get_mode)
+            if [ "$cur" != "awake" ]; then
+                set_mode "awake"
+            fi
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+# --- Synchronous cache-audio path (local Dell TTS or pre-rendered WAV) ---
+speak_cached() {
+    local VALUE="$1"
+    if [ -f "$VALUE" ]; then
+        # Pre-rendered WAV — play directly with beak sync
+        beakplay "$VALUE" 2>/dev/null
+    else
+        # A wav path whose file is gone is a stale index entry — never hand
+        # it to TTS, which would read the filename aloud.
+        if [[ "$VALUE" == *.wav ]]; then
+            echo "stale cache wav (skipped): $VALUE" >&2
+            return 1
+        fi
+        # Text — render through nigel-voice (into this invocation's private
+        # WAV via NIGEL_VOICE_OUT) then play. beakplay returns only after the
+        # API has played the clip, so removing the file afterwards is safe.
+        nigel-voice "$VALUE" 2>/dev/null
+        if [ -f "$BIRD_OUT_WAV" ]; then
+            beakplay "$BIRD_OUT_WAV" 2>/dev/null
+            rm -f "$BIRD_OUT_WAV"
+        fi
+    fi
+    return 0
+}
+
+# Play a pool entry: a pre-rendered wav path or raw text. A wav path whose
+# file has been evicted (stale pool entry — a refresher killed mid-cycle,
+# e.g. by a reboot, leaves recommend_cache.json pointing at deleted files)
+# must be SKIPPED, not fed to TTS: speak-pi would read the filename aloud.
+speak_pool_entry() {
+    local VALUE="$1"
+    if [ -f "$VALUE" ]; then
+        beakplay "$VALUE" 2>/dev/null
+    elif [[ "$VALUE" == *.wav ]]; then
+        echo "stale pool wav (skipped): $VALUE" >&2
+        return 1
+    else
+        speak-pi "$VALUE" 2>/dev/null
+    fi
+    return 0
+}
+
+# --- Background pool refresh (delegates to pool.sh) ---
+# $2 is the used entry's exact VALUE, not an index — the refresher evicts it
+# by identity under its lock (silent no-op if a concurrent refresher already
+# removed it). Indices captured at read time go stale when refreshers overlap.
+refresh_pool_bg() {
+    pool_refresh_bg "$1" "$2"
+}
+
+# --- Shitlist intercept — insults BEFORE recipe ---
+check_shitlist() {
+    local DRINK="$1"
+    [ -z "$DRINK" ] && return 1
+    local KEY
+    KEY=$(echo "$DRINK" | tr '[:upper:]' '[:lower:]')
+    local RESULT
+    # User text and paths ride in as argv, never interpolated into the code
+    # string: "Planter's Punch" used to become key = 'planter's punch' — a
+    # SyntaxError silently discarded to /dev/null, so every apostrophe drink
+    # fell through to the slow LLM path.
+    RESULT=$(python3 - "$KEY" "$RECOMMEND_CACHE" <<'PY' 2>/dev/null
+import json, sys, random
+key = sys.argv[1]
+with open(sys.argv[2]) as f: c = json.load(f)
+shitlist = c.get('_shitlist', {})
+pool = None
+if key in shitlist:
+    pool = shitlist[key]
+else:
+    for k in shitlist:
+        if k in key or key in k:
+            pool = shitlist[k]
+            break
+if not pool or not isinstance(pool, list) or len(pool) == 0:
+    sys.exit(1)
+print(key)
+print(random.choice(pool))
+sys.exit(0)
+PY
+)
+    [ -z "$RESULT" ] && return 1
+    local SHIT_KEY
+    SHIT_KEY=$(echo "$RESULT" | sed -n '1p')
+    local INSULT
+    # 2,$p (not 2p): a multi-line insult must keep every line, or the
+    # truncated value never matches an entry and eviction silently no-ops
+    # (the insult would repeat).
+    INSULT=$(echo "$RESULT" | sed -n '2,$p')
+    [ -z "$INSULT" ] && return 1
+    echo "$INSULT"
+    speak_cached "$INSULT"
+    # Pass the insult's VALUE as the eviction identity (see refresh_pool_bg).
+    refresh_pool_bg "shitlist:$SHIT_KEY" "$INSULT"
+    return 0
+}
+
+# --- Drink text cache (instant, persistent JSON) ---
+check_drink_cache() {
+    local QUESTION="$1"
+    [ ! -f "$CACHE_INDEX" ] && return 1
+    local DRINK=""
+    DRINK=$(echo "$QUESTION" | sed -n 's/.*[Ww]hat.*[Ii]n a //p; s/.*[Ww]hat.s a //p; s/.*[Ww]hat is a //p; s/.*[Ww]hat a //p; s/.*[Hh]ow.*make a //p; s/.*[Tt]ell me about //p' | sed 's/[?]//g; s/^ *//; s/ *$//' | head -1)
+    if [ -z "$DRINK" ]; then
+        local RAW_KEY
+        RAW_KEY=$(echo "$QUESTION" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9 ]//g' | xargs)
+        check_shitlist "$RAW_KEY" && return 0
+        local MATCH
+        MATCH=$(python3 - "$RAW_KEY" "$CACHE_INDEX" <<'PY' 2>/dev/null
+import json, sys
+q = sys.argv[1]
+with open(sys.argv[2]) as f: cache = json.load(f)
+if q in cache: print(cache[q]); sys.exit(0)
+for k in cache:
+    if k in q or q in k: print(cache[k]); sys.exit(0)
+sys.exit(1)
+PY
+)
+        [ -z "$MATCH" ] && return 1
+        echo "$MATCH"
+        speak_cached "$MATCH"
+        return 0
+    fi
+    check_shitlist "$DRINK" && return 0
+    local KEY
+    KEY=$(echo "$DRINK" | tr '[:upper:]' '[:lower:]')
+    local MATCH
+    # KEY keeps its punctuation (only lowercased), so apostrophes MUST go via
+    # argv — interpolation made "planter's punch" a SyntaxError (see
+    # check_shitlist).
+    MATCH=$(python3 - "$KEY" "$CACHE_INDEX" <<'PY' 2>/dev/null
+import json, sys
+key = sys.argv[1]
+with open(sys.argv[2]) as f: cache = json.load(f)
+if key in cache: print(cache[key]); sys.exit(0)
+for k in cache:
+    if k in key or key in k: print(cache[k]); sys.exit(0)
+sys.exit(1)
+PY
+)
+    [ -z "$MATCH" ] && return 1
+    echo "$MATCH"
+    speak_cached "$MATCH"
+    return 0
+}
+
+# --- Recommendation/banter pool (instant, self-refreshing) ---
+check_rec_cache() {
+    local QUESTION="$1"
+    [ ! -f "$RECOMMEND_CACHE" ] && return 1
+    local STABLE
+    STABLE=$(echo "$QUESTION" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9 ]//g' | xargs)
+    [ -z "$STABLE" ] && return 1
+    local RESULT
+    RESULT=$(python3 - "$STABLE" "$RECOMMEND_CACHE" <<'PY' 2>/dev/null
+import json, sys, random, difflib
+q = sys.argv[1]
+with open(sys.argv[2]) as f: cache = json.load(f)
+found_key = None
+if q in cache:
+    found_key = q
+else:
+    for k in cache:
+        if k in q or q in k:
+            found_key = k
+            break
+    if not found_key:
+        matches = difflib.get_close_matches(q, [k for k in cache if not k.startswith('_')], n=1, cutoff=0.75)
+        if matches:
+            found_key = matches[0]
+if not found_key:
+    sys.exit(1)
+pool = cache[found_key]
+if not isinstance(pool, list) or len(pool) == 0:
+    sys.exit(1)
+print(found_key)
+print(random.choice(pool))
+sys.exit(0)
+PY
+)
+    [ -z "$RESULT" ] && return 1
+    local CACHE_KEY
+    CACHE_KEY=$(echo "$RESULT" | sed -n '1p')
+    local ANSWER
+    # 2,$p (not 2p): a multi-line answer must keep every line, or the
+    # truncated value never matches an entry and eviction silently no-ops
+    # (the answer would repeat forever) — same bug as check_shitlist above.
+    ANSWER=$(echo "$RESULT" | sed -n '2,$p')
+    [ -z "$ANSWER" ] && return 1
+    echo "$ANSWER"
+    speak_cached "$ANSWER"
+    # Pass the answer's VALUE as the eviction identity (see refresh_pool_bg).
+    refresh_pool_bg "$CACHE_KEY" "$ANSWER"
+    return 0
+}
+
+# --- Progressive stalling (reads from pool cache) ---
+play_thinking() {
+    local OPENER_RESULT OPENER
+    local TRANS_RESULT TRANS
+
+    # pool_get prints the entry VALUE; that same value is later handed to
+    # pool_refresh_bg as the eviction identity. Refresh fires only when the
+    # entry came from the pool (RESULT non-empty), never for the hardcoded
+    # fallbacks, which do not exist in the cache.
+    OPENER_RESULT=$(pool_get "_stalling_openers")
+    if [ -n "$OPENER_RESULT" ]; then
+        OPENER="$OPENER_RESULT"
+    else
+        OPENER="Let me think..."
+    fi
+
+    TRANS_RESULT=$(pool_get "_stalling_transitions")
+    if [ -n "$TRANS_RESULT" ]; then
+        TRANS="$TRANS_RESULT"
+    else
+        TRANS="Here we go!"
+    fi
+    # Store transition text for play_transition_phrase fallback. Rewrite the
+    # file on EVERY run: it used to be written only when this run's transition
+    # was text, so a WAV-transition run spoke the PREVIOUS run's stale text.
+    # WAV paths (including stale ones whose file is gone — never hand a
+    # filename to TTS) leave the file empty.
+    if [ ! -f "$TRANS" ] && [[ "$TRANS" != *.wav ]]; then
+        printf '%s\n' "$TRANS" > /tmp/nigel_transition.txt 2>/dev/null
+    else
+        : > /tmp/nigel_transition.txt 2>/dev/null
+    fi
+
+    local wav="$SMALLTALK_DIR/transitions/thinking.wav"
+    [ -f "$wav" ] && beakplay "$wav" 2>/dev/null
+    if [ -n "$OPENER" ]; then
+        speak_pool_entry "$OPENER"
+    fi
+    [ -n "$OPENER_RESULT" ] && pool_refresh_bg "_stalling_openers" "$OPENER_RESULT"
+    [ -n "$TRANS_RESULT" ] && pool_refresh_bg "_stalling_transitions" "$TRANS_RESULT"
+
+    local rounds=0
+    while true; do
+        rounds=$((rounds + 1))
+        [ $rounds -ge 8 ] && break
+        local FILLER
+        FILLER=$(pool_get "_stalling_fillers")
+        [ -z "$FILLER" ] && break
+        trap "" SIGTERM SIGINT
+        speak_pool_entry "$FILLER"
+        trap - SIGTERM SIGINT
+        pool_refresh_bg "_stalling_fillers" "$FILLER"
+        local DELAY=$((RANDOM % 12 + 7)); sleep $DELAY
+    done
+}
+
+# --- Introduction routine (plays the full demo reel) ---
+handle_introduction() {
+    local QUESTION="$1"
+    local DEMO_WAV="/home/steve/nigel-ask-bird/demo/demo_full.wav"
+    [ -f "$DEMO_WAV" ] || return 1
+    echo "$QUESTION" | tr '[:upper:]' '[:lower:]' | grep -qE \
+        'introduce (yourself|himself)|tell (us|me) about (yourself|himself)' || return 1
+    body_anim 150 &
+    local BODY_PID=$!
+    beakplay "$DEMO_WAV" 2>/dev/null
+    kill $BODY_PID 2>/dev/null; wait $BODY_PID 2>/dev/null
+    return 0
+}
+
+# --- Impersonation handler (character impressions) ---
+handle_impersonation() {
+    local QUESTION="$1"
+    local IMP_DIR="$CACHE_DIR/impersonations"
+    [ ! -d "$IMP_DIR" ] && return 1
+    local RESULT
+    # The RAW question rides in as argv[1] — interpolating it made any
+    # apostrophe ("Do José's impression, won't you?") a SyntaxError, silently
+    # skipping the routine.
+    RESULT=$(python3 - "$QUESTION" "$IMP_DIR" "$RECOMMEND_CACHE" <<'PY' 2>/dev/null
+import json, os, random, sys
+q = sys.argv[1].lower()
+char = None
+for name in ['iago', 'josé', 'jose']:
+    if name in q:
+        char = 'jose' if name.startswith('jos') else name
+        break
+if not char and ('impression' in q or 'impersonation' in q):
+    char = 'random'
+if not char:
+    sys.exit(1)
+imp_dir = sys.argv[2]
+wavs = [f for f in os.listdir(imp_dir) if f.endswith('.wav')]
+if not wavs:
+    sys.exit(1)
+if char == 'random':
+    chosen = random.choice(wavs)
+else:
+    matches = [w for w in wavs if w.startswith('imp_' + char)]
+    if not matches:
+        sys.exit(1)
+    chosen = random.choice(matches)
+with open(sys.argv[3]) as f: cache = json.load(f)
+reluct = random.choice(cache.get('_impersonation_reluctance', ['Fine.']))
+acq = random.choice(cache.get('_impersonation_acquiescence', ['Here goes.']))
+print(reluct)
+print(acq)
+print(chosen)
+sys.exit(0)
+PY
+)
+    [ -z "$RESULT" ] && return 1
+    local RELUCT
+    # Unlike check_shitlist/check_rec_cache, this is a fixed 3-field
+    # positional split (RELUCT/ACQ/WAV_FILE), and RELUCT/ACQ come from
+    # "static": true, output_format "wav" pools — their values are always
+    # pre-rendered WAV file paths, never free-form multi-line text, and
+    # neither is ever handed to refresh_pool_bg. Widening ACQ to '2,$p'
+    # would swallow the WAV_FILE line too, so single-line sed is correct
+    # here.
+    RELUCT=$(echo "$RESULT" | sed -n '1p')
+    local ACQ
+    ACQ=$(echo "$RESULT" | sed -n '2p')
+    local WAV_FILE
+    WAV_FILE=$(echo "$RESULT" | sed -n '3p')
+    # Body moves during entire impersonation
+    body_anim 30 &
+    local BODY_PID=$!
+    if [ -n "$RELUCT" ] && [ "$RELUCT" != "Fine." ]; then
+        speak_pool_entry "$RELUCT"
+        sleep 0.3
+    fi
+    if [ -n "$ACQ" ] && [ "$ACQ" != "Here goes." ]; then
+        speak_pool_entry "$ACQ"
+        sleep 0.3
+    fi
+    if [ -f "$IMP_DIR/$WAV_FILE" ]; then
+        beakplay "$IMP_DIR/$WAV_FILE" 2>/dev/null
+    fi
+    kill $BODY_PID 2>/dev/null; wait $BODY_PID 2>/dev/null
+    return 0
+}
+
+# --- "Make me" dad joke routine ---
+handle_make_me() {
+    local QUESTION="$1"
+    local THING
+    THING=$(echo "$QUESTION" | sed -n 's/.*[Mm]ake me [aA] //p; s/.*[Mm]ake me an //p; s/.*[Mm]ake me a //p; s/.*[Mm]ake me //p' | sed 's/[?]//g; s/^ *//; s/ *$//' | head -1)
+    [ -z "$THING" ] && return 1
+    # Play a random magic sound, then deliver the dad joke
+    body_anim 30 &
+    local BODY_PID=$!
+    POOF_DIR=/home/steve/.nigel_cache/poof_sounds
+    shopt -s nullglob
+    POOFS=("$POOF_DIR"/*.wav)
+    if [ ${#POOFS[@]} -gt 0 ]; then
+        RAND=$((RANDOM % ${#POOFS[@]}))
+        beakplay "${POOFS[$RAND]}" 2>/dev/null
+    fi
+    speak-pi "Pooooof! You are a $THING" 2>/dev/null
+    kill $BODY_PID 2>/dev/null; wait $BODY_PID 2>/dev/null
+    return 0
+}
+
+# --- Parrot taunt / stupid questions routine (dynamic cache pool) ---
+handle_stupid_questions() {
+    local QUESTION="$1"
+    local QLOW
+    QLOW=$(echo "$QUESTION" | tr '[:upper:]' '[:lower:]' | sed 's/[?.!]//g; s/^ *//; s/ *$//')
+    local TRIGGER
+    TRIGGER=$(echo "$QLOW" | grep -c -E \
+        'polly.*(cracker|want)|cracker.*polly|can.*(fly|dance|sing|talk|swim)|say.*pretty.*bird|pretty.*bird.*say|'\
+'am.*parrot|are.*you.*(parrot|pirate|mascot)|where.*(treasure|pirate)|'\
+'do.*(trick|dance|sing)|do you (speak|talk|say)|talk to me|'\
+'sq(w)?awk.*(for|like)|who.*(a|is).*pretty.*bird|want.*(cracker|nut|seed)|'\
+'good.*bird|bad.*bird|whistle|step.*up|spin|go.*(crackers|nuts)' \
+        2>/dev/null)
+    [ "$TRIGGER" = "0" ] && return 1
+    local RESULT
+    RESULT=$(pool_get "_parrot_taunts") || return 1
+    local VALUE
+    VALUE="$RESULT"
+    [ -z "$VALUE" ] && return 1
+    echo "$VALUE"
+    body_anim 30 &
+    local BODY_PID=$!
+    speak_pool_entry "$VALUE"
+    kill $BODY_PID 2>/dev/null; wait $BODY_PID 2>/dev/null
+    pool_refresh_bg "_parrot_taunts" "$VALUE"
+    return 0
+}
+
+# --- Greetings (dynamic cache pool) ---
+handle_greetings() {
+    local QUESTION="$1"
+    local QLOW
+    QLOW=$(echo "$QUESTION" | tr '[:upper:]' '[:lower:]' | sed 's/[?.!]//g; s/^ *//; s/ *$//')
+    echo "$QLOW" | grep -qiE \
+        '^(hello|hey|hi|howdy|yo|sup|greetings|good (morning|afternoon|evening))|'\
+'how (are|is).*(you|it)|how.*going|what.s.up|nice to (meet|see).*you' \
+        2>/dev/null || return 1
+    local RESULT
+    RESULT=$(pool_get "_greetings") || return 1
+    local VALUE
+    VALUE="$RESULT"
+    [ -z "$VALUE" ] && return 1
+    echo "$VALUE"
+    body_anim 30 &
+    local BODY_PID=$!
+    speak_pool_entry "$VALUE"
+    kill $BODY_PID 2>/dev/null; wait $BODY_PID 2>/dev/null
+    pool_refresh_bg "_greetings" "$VALUE"
+    return 0
+}
+
+# --- Origin story (dynamic pool, Kalapu Atoll lore) ---
+handle_origin_stories() {
+    local QUESTION="$1"
+    local QLOW
+    QLOW=$(echo "$QUESTION" | tr '[:upper:]' '[:lower:]' | sed 's/[?.!]//g; s/^ *//; s/ *$//')
+    echo "$QLOW" | grep -qiE \
+        'where.*(are.*you|you.*from|is.*home|do.*come.*from|is.*kalapu|is.*the.*island)|'\
+'kalapu.*atoll|tell.*(me.*about.*home|me.*about.*island|me.*about.*kalapu|us.*about.*home|us.*about.*island)|'\
+'what.*(is.*kalapu|is.*the.*island.*called|is.*home)|'\
+'home.*island|from.*(where|kalapu)|born|hatched' \
+        2>/dev/null || return 1
+    local RESULT
+    RESULT=$(pool_get "_origin_stories") || return 1
+    local VALUE
+    VALUE="$RESULT"
+    [ -z "$VALUE" ] && return 1
+    echo "$VALUE"
+    body_anim 30 &
+    local BODY_PID=$!
+    speak_pool_entry "$VALUE"
+    kill $BODY_PID 2>/dev/null; wait $BODY_PID 2>/dev/null
+    pool_refresh_bg "_origin_stories" "$VALUE"
+    return 0
+}
+
+# --- Tiki facts (dynamic pool, max 3, deep tiki knowledge) ---
+handle_tiki_fact() {
+    local QUESTION="$1"
+    local QLOW
+    QLOW=$(echo "$QUESTION" | tr '[:upper:]' '[:lower:]' | sed 's/[?.!]//g; s/^ *//; s/ *$//')
+    echo "$QLOW" | grep -qiE \
+        'tiki.*(fact|trivia|story|history|knowledge|lore|info)|'\
+'(interesting|cool|fun).*fact|tell.*(me.*tiki|us.*tiki|something.*tiki)|'\
+'fact.*(about.*tiki|about.*rum|about.*cocktail)' \
+        2>/dev/null || return 1
+    local RESULT
+    RESULT=$(pool_get "_tiki_facts") || return 1
+    local VALUE
+    VALUE="$RESULT"
+    [ -z "$VALUE" ] && return 1
+    echo "$VALUE"
+    body_anim 30 &
+    local BODY_PID=$!
+    speak_pool_entry "$VALUE"
+    kill $BODY_PID 2>/dev/null; wait $BODY_PID 2>/dev/null
+    pool_refresh_bg "_tiki_facts" "$VALUE"
+    return 0
+}
+
+# --- Tiki tall tales (dynamic pool, max 3, outrageous lies) ---
+handle_tiki_tall_tale() {
+    local QUESTION="$1"
+    local QLOW
+    QLOW=$(echo "$QUESTION" | tr '[:upper:]' '[:lower:]' | sed 's/[?.!]//g; s/^ *//; s/ *$//')
+    echo "$QLOW" | grep -qiE \
+        'tiki.*(tall.tale|lie|lies|made.up|nonsense|rubbish|baloney|fiction)|'\
+'(outrageous|absurd|ridiculous|unbelievable|fake|false).*tiki|'\
+'tall.tale|make.*up.*(fact|story|tiki)|tell.*(a.*lie|porky.pie|whopper)' \
+        2>/dev/null || return 1
+    local RESULT
+    RESULT=$(pool_get "_tiki_tall_tales") || return 1
+    local VALUE
+    VALUE="$RESULT"
+    [ -z "$VALUE" ] && return 1
+    echo "$VALUE"
+    body_anim 30 &
+    local BODY_PID=$!
+    speak_pool_entry "$VALUE"
+    kill $BODY_PID 2>/dev/null; wait $BODY_PID 2>/dev/null
+    pool_refresh_bg "_tiki_tall_tales" "$VALUE"
+    return 0
+}
+
+# --- Bartender chat (dynamic pool, friendly banter) ---
+# Primary trigger: "bartender chat" for testing.
+# Mode integration bypasses the trigger check and calls this directly.
+handle_bartender_chat() {
+    local QUESTION="$1"
+    local QLOW
+    QLOW=$(echo "$QUESTION" | tr '[:upper:]' '[:lower:]' | sed 's/[?.!]//g; s/^ *//; s/ *$//')
+    echo "$QLOW" | grep -qiE \
+        'bartender.chat|bar.banter|how.s?.*(business|the.bar|the.night)|(busy|slow).*night|chat.with.me|talk.to.me.bartender' \
+        2>/dev/null || return 1
+    local RESULT
+    RESULT=$(pool_get "_bartender_chat") || return 1
+    local VALUE
+    VALUE="$RESULT"
+    [ -z "$VALUE" ] && return 1
+    echo "$VALUE"
+    body_anim 30 &
+    local BODY_PID=$!
+    speak_pool_entry "$VALUE"
+    kill $BODY_PID 2>/dev/null; wait $BODY_PID 2>/dev/null
+    pool_refresh_bg "_bartender_chat" "$VALUE"
+    return 0
+}
+
+WEATHER_LOCALES=("tahiti" "bora bora" "barbados" "jamaica" "honolulu" "key west" "moorea" "fiji" "bali" "puerto rico" "bahamas" "bermuda" "martinique" "cayman" "st thomas")
+
+# --- Weather (no cache, real-time Open-Meteo) ---
+handle_weather() {
+    local QUESTION="$1"
+    local QLOW
+    QLOW=$(echo "$QUESTION" | tr '[:upper:]' '[:lower:]' | sed 's/[?.!]//g; s/^ *//; s/ *$//')
+    echo "$QLOW" | grep -qiE         'weather|how.*(hot|cold|warm|chilly|rain|storm|windy|humid|is.*it.*outside)|''is.*it.*(raining|snowing|sunny|cloudy)|(hot|cold|warm).*out.*there|''temperature|forecast|tropical.*(report|check)'         2>/dev/null || return 1
+
+    # Try to extract 'in [place]' or 'at [place]'
+    local EXTRACTED
+    EXTRACTED=$(echo "$QLOW" | sed -n 's/.* in //p' | head -1 | sed 's/[?]//g; s/^ *//; s/ *$//')
+    [ -z "$EXTRACTED" ] && EXTRACTED=$(echo "$QLOW" | sed -n 's/.* at //p' | head -1 | sed 's/[?]//g; s/^ *//; s/ *$//')
+
+    local LOCATION_ARG="kingston"
+    if [ -n "$EXTRACTED" ]; then
+        LOCATION_ARG="$EXTRACTED"
+    elif echo "$QLOW" | grep -qiE 'tropical'; then
+        local RAND_IDX=$((RANDOM % ${#WEATHER_LOCALES[@]}))
+        LOCATION_ARG="${WEATHER_LOCALES[$RAND_IDX]}"
+    fi
+
+    # Fetch weather from Open-Meteo via the Python helper
+    local RAW
+    RAW=$(python3 ~/.local/bin/nigel_weather.py "$LOCATION_ARG" 2>/dev/null)
+    [ -z "$RAW" ] && return 1
+
+    local WEATHER_LINE
+    WEATHER_LINE=$(echo "$RAW" | head -1)
+    local WEATHER_JSON
+    WEATHER_JSON=$(echo "$RAW" | tail -1)
+
+    local LOCATION_NAME
+    LOCATION_NAME=$(echo "$WEATHER_JSON" | python3 -c "import json,sys; print(json.load(sys.stdin)['label'])" 2>/dev/null)
+    local TEMP
+    TEMP=$(echo "$WEATHER_JSON" | python3 -c "import json,sys; print(json.load(sys.stdin)['temp'])" 2>/dev/null)
+    local DESC
+    DESC=$(echo "$WEATHER_JSON" | python3 -c "import json,sys; print(json.load(sys.stdin)['desc'])" 2>/dev/null)
+    local HUMID
+    HUMID=$(echo "$WEATHER_JSON" | python3 -c "import json,sys; print(json.load(sys.stdin)['humidity'])" 2>/dev/null)
+    local WIND
+    WIND=$(echo "$WEATHER_JSON" | python3 -c "import json,sys; print(json.load(sys.stdin)['wind'])" 2>/dev/null)
+    local PRECIP
+    PRECIP=$(echo "$WEATHER_JSON" | python3 -c "import json,sys; print(json.load(sys.stdin)['precip'])" 2>/dev/null)
+
+    # Body animation while LLM thinks
+    body_anim 30 &
+    local BODY_PID=$!
+
+    # Build weather summary for the LLM prompt
+    local WEATHER_SUMMARY="${TEMP}°F, ${DESC}, humidity ${HUMID}%, wind ${WIND} km/h"
+    if [ "$PRECIP" != "0" ] && [ -n "$PRECIP" ]; then
+        WEATHER_SUMMARY="${WEATHER_SUMMARY}, precipitation ${PRECIP} mm"
+    fi
+
+    local LINE
+    LINE=$(timeout -k 5 90 hermes chat -s tiki-chatter -q "You are Nigel, a tiki-bar bartender parrot. The actual current weather in ${LOCATION_NAME} is ${WEATHER_SUMMARY}. Reply with ONE short, witty sentence about the weather there — a tiki bartender's take. Mention the location name naturally. Be dry, in-character, maybe a bit grumpy about the humidity or pleased about the heat. Do NOT quote the sentence. One sentence only." -Q 2>&1 | grep -v "^session_id:" | grep -vi "API call failed" | grep -vi "HTTP [45][0-9][0-9]" | grep -vi "Provider returned error" | grep -v '^[[:space:]]*$' | head -1)
+
+    if [ -z "$LINE" ]; then
+        LINE="Right then. ${WEATHER_LINE}. Not bad for a parrot, I suppose."
+    fi
+
+    echo "$LINE"
+    speak-pi "$LINE" 2>/dev/null
+    kill $BODY_PID 2>/dev/null; wait $BODY_PID 2>/dev/null
+    return 0
+}
+
+ask_local_llm() {
+    # Tier 3: Local hermes chat for novel questions
+    # Load tiki/cocktail knowledge skills for bartending expertise
+    # Strip session_id line, API error noise, and keep answers brief
+    local QUESTION="$1"
+    local RAW
+    RAW=$(timeout -k 5 90 hermes chat -s tiki-chatter -q "As Nigel the tiki bartender, answer in ONE short conversational sentence -- just acknowledge the question directly. Question: $QUESTION" -Q 2>&1)
+    local TIMEOUT_EXIT=$?
+    if [ $TIMEOUT_EXIT -eq 124 ]; then
+        speak-pi "Sorry, I could not find an answer to that one." 2>/dev/null
+        echo "Error"
+        return 0
+    fi
+    local ANSWER
+    # Filter out: session_id lines, API/provider error messages, retry noise
+    ANSWER=$(echo "$RAW" | grep -v "^session_id:" | grep -vi "API call failed" | grep -vi "HTTP [45][0-9][0-9]" | grep -vi "Provider returned error" | grep -v '^[[:space:]]*$' | head -8)
+    # Strip markdown formatting
+    ANSWER=$(echo "$ANSWER" | sed 's/\*\*//g; s/\*//g; s/__//g; s/##//g')
+    if [ -n "$ANSWER" ]; then
+        echo "AUDIO_READY"
+        echo "$ANSWER"
+    else
+        echo "Error"
+    fi
+}
+
+
+# --- Kapu Tracker DB lookup (local structured recipes, no LLM) ---
+check_drink_db() {
+    local QUESTION="$1"
+    local DRINK
+    DRINK=$(echo "$QUESTION" | sed -n 's/.*[Ww]hat.*[Ii]n a //p; s/.*[Ww]hat.s a //p; s/.*[Ww]hat is a //p; s/.*[Ww]hat a //p; s/.*[Hh]ow.*make a //p; s/.*[Tt]ell me about //p; s/.*[Rr]ecipe for //p; s/.*[Dd]escribe //p' | sed 's/[?]//g; s/^ *//; s/ *$//' | head -1)
+    [ -z "$DRINK" ] && return 1
+    local URL_SAFE
+    URL_SAFE=${DRINK// /%20}
+    # The Kapu Tracker API. Port 8521 is where kapu-bar.service actually binds
+    # (`uvicorn backend.app:app --port 8521`); this used to say port 80, where
+    # nginx answers /api/drinks with a 404. The failure was invisible because
+    # an empty reply is indistinguishable here from "drink not in the DB" — the
+    # miss branch below just queues the name and returns 1, so every lookup
+    # fell through to the LLM (5-45s) instead of the DB (~200ms), and the only
+    # trace was /tmp/bird_wishlist.txt filling up with drinks that were in the
+    # database all along.
+    local JSON
+    JSON=$(curl -s "${NIGEL_DRINKS_API:-http://localhost:8521}/api/drinks?search=$URL_SAFE" 2>/dev/null)
+    if [ -z "$JSON" ] || [ "$JSON" = "[]" ] || [ "$JSON" = "null" ]; then
+        # Not in DB - queue a research task for the Coconut Telegraph
+        echo "$DRINK" >> /tmp/bird_wishlist.txt 2>/dev/null
+        return 1
+    fi
+    local ANSWER
+    ANSWER=$(echo "$JSON" | ~/.local/bin/format_db_recipe 2>/dev/null)
+    [ -n "$ANSWER" ] && echo "$ANSWER" && return 0
+    # DB hit but formatting failed - research anyway
+    echo "$DRINK" >> /tmp/bird_wishlist.txt 2>/dev/null
+    return 1
+}
+
+play_transition_phrase() {
+    local TRANS
+    TRANS=$(cat /tmp/nigel_transition.txt 2>/dev/null)
+    if [ -n "$TRANS" ]; then
+        speak-pi "$TRANS"
+    fi
+}
+
+play_transition() {
+    play_transition_phrase
+    sleep 0.5
+    local tfile="${SMALLTALK_DIR}/transitions/transition$((RANDOM % 2 + 1)).wav"
+    [ -f "$tfile" ] && beakplay "$tfile" 2>/dev/null
+}
+
+play_audio() {
+    [ "$NIGEL_ASK_TEXT_ONLY" = "1" ] && return 0
+    # beakplay blocks until the API finishes the clip, so the rm is not
+    # yanking audio out of the queue.
+    beakplay "$BIRD_OUT_WAV" 2>/dev/null
+    rm -f "$BIRD_OUT_WAV"
+}
+
+# Per-invocation answer WAV. nigel-voice renders to shared /tmp/bird_out.wav
+# by default and wipes it before writing, so overlapping invocations (wake +
+# shell) deleted or swapped the answer out from under the bird while it
+# was still queued API-side. $$ makes the path unique per process (mirroring
+# speak-pi and ask.py's dev path); the nigel-voice wrapper above points
+# nigel-voice at it via NIGEL_VOICE_OUT, and nigel-voice derives its
+# .tts.wav/.prompt.txt intermediates from the same path.
+BIRD_OUT_WAV="/tmp/bird_out_$$.wav"
+
+# Leave nothing behind, however this exits (shut_up's exit also lands here).
+# Only THIS invocation's files — a concurrent ask-bird has its own $$.
+cleanup_bird_out() {
+    rm -f "$BIRD_OUT_WAV" "${BIRD_OUT_WAV%.wav}.tts.wav" \
+        "${BIRD_OUT_WAV%.wav}.prompt.txt" "${BIRD_OUT_WAV%.wav}.partial.wav"
+}
+trap cleanup_bird_out EXIT
+
+
+# --- Main dispatch ---
+process_question() {
+    local QUESTION="$*"
+    # Pause idle daemon before processing — avoids motor conflicts
+    pause_idle
+
+    # Mode command check -- highest priority dispatch
+    handle_mode_command "$QUESTION" && return 0
+
+    # Auto-wake: silent -> interactive, idle stays idle
+    local cur_mode
+    cur_mode=$(get_mode)
+    if [ "$cur_mode" = "silent" ]; then
+        set_mode "interactive"
+    fi
+
+    handle_introduction "$QUESTION" && return 0
+    handle_impersonation "$QUESTION" && return 0
+    handle_make_me "$QUESTION" && return 0
+    handle_stupid_questions "$QUESTION" && return 0
+    handle_greetings "$QUESTION" && return 0
+    handle_origin_stories "$QUESTION" && return 0
+    handle_tiki_fact "$QUESTION" && return 0
+    handle_tiki_tall_tale "$QUESTION" && return 0
+    handle_bartender_chat "$QUESTION" && return 0
+    handle_weather "$QUESTION" && return 0
+    check_drink_cache "$QUESTION" && return 0
+    check_rec_cache "$QUESTION" && return 0
+    # Check Kapu Tracker DB for recipe before hitting LLM
+    local DRINK_QUERY
+    DRINK_QUERY=$(echo "$QUESTION" | grep -ciE '(what.* in|how.* make|recipe|tell me about|what is a|what.s a|describe)' 2>/dev/null)
+    if [ "$DRINK_QUERY" -gt 0 ] 2>/dev/null; then
+        local DB_RESULT
+        DB_RESULT=$(check_drink_db "$QUESTION" 2>/dev/null)
+        if [ -n "$DB_RESULT" ]; then
+            echo "$DB_RESULT"
+            speak_cached "$DB_RESULT"
+            return 0
+        fi
+    fi
+    # Start body animation during cache miss (120s max)
+    body_anim 120 &
+    BODY_PID=$!
+    # Clear stale transition text HERE, in the parent, before dispatching the
+    # stalling loop: play_thinking rewrites the file itself, but it runs
+    # backgrounded and gets SIGKILLed the moment the LLM returns — a fast
+    # ask_local_llm failure kills it before its write, and play_transition
+    # would speak the PREVIOUS run's text.
+    : > /tmp/nigel_transition.txt 2>/dev/null
+    play_thinking &
+    STALL_PID=$!
+    # DB already checked above - if we're here, both DB + caches missed
+    OUTPUT=$(ask_local_llm "$QUESTION")
+    # Take down the stalling loop without leaks: freeze it first so it can't
+    # spawn a fresh speak-pi between steps, kill its children (an orphaned
+    # speak-pi mid-render would POST its filler AFTER the drain below and leak
+    # it out around the answer), then SIGKILL the loop itself to bypass its trap.
+    kill -STOP $STALL_PID 2>/dev/null
+    pkill -KILL -P $STALL_PID 2>/dev/null
+    kill -9 $STALL_PID 2>/dev/null; wait $STALL_PID 2>/dev/null
+    kill $BODY_PID 2>/dev/null; wait $BODY_PID 2>/dev/null
+    # Drain, don't stop: the filler clip already out of the beak finishes
+    # naturally, the rest of the queue is dropped, and the answer below queues
+    # next in line behind it. audio_stop here used to chop the stalling talk
+    # the instant the LLM returned — audible as Nigel cutting himself off.
+    audio_drain
+    FIRST_LINE=$(echo "$OUTPUT" | head -1)
+    if [ "$FIRST_LINE" = "AUDIO_READY" ]; then
+        ANSWER=$(echo "$OUTPUT" | tail -n +2); echo "$ANSWER"
+        # Generate audio locally for Tier 3 answer
+        # nigel-voice writes audio to $BIRD_OUT_WAV (via NIGEL_VOICE_OUT)
+        nigel-voice "$ANSWER" 2>/dev/null
+        play_transition
+        sleep 0.3
+        play_audio
+    else
+        # LLM failed (no credits, timeout, network error) — speak a fallback
+        local FALLBACK="Sorry mate, my brain's a bit scrambled right now. Ask me again in a bit."
+        echo "$FALLBACK"
+        nigel-voice "$FALLBACK" 2>/dev/null
+        if [ -f "$BIRD_OUT_WAV" ]; then
+            play_transition
+            sleep 0.3
+            play_audio
+        fi
+    fi
+    return 0
+}
+
+# One-shot mode
+if [ $# -gt 0 ] && [ "$1" != "--chat" ]; then
+    echo -n " "
+    process_question "$*"
+    resume_idle
+    exit 0
+fi
+
+# Interactive mode
+start_idle
+echo "Nigel the Bartender Bird"
+while true; do
+    echo -n " "
+    read -r QUESTION
+    case "$QUESTION" in quit|exit|bye) kill_idle; echo "Nigel: Cheerio!"; break ;; shut|stop) kill_idle; kill "$(jobs -p)" 2>/dev/null; echo " "; continue ;; "" ) continue ;; esac
+    echo -n " "
+    process_question "$QUESTION"
+    resume_idle
+    echo ""
+done

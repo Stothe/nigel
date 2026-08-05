@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""Answer Part 0: how many index closures happen per cam revolution?
+
+Reads the video and the manifest that `bin/camtrace` wrote, recovers the
+revolution period from the footage alone, and divides. The two clocks are never
+aligned — the comparison is between a period in seconds and a closure interval
+in seconds, which is why the protocol needs no LED, beep, or homing marker.
+
+Usage:
+    campro CLIP.MOV take.json [--json OUT] [--min-period 2] [--max-period 20]
+
+Region selection is data-driven for a reason recorded in bin/measure_squint.py:
+four trackers that chose their region IN ADVANCE all measured the wrong thing on
+this project — a centroid that could not separate turn from lean, a colour mask
+that traded pixels with the body, a dark mask that measured the window blinds.
+Here the moving pixels are found by variance and then reduced to one signal, so
+nothing is assumed about where in frame the bird is.
+"""
+
+import argparse
+import json
+import subprocess
+import sys
+
+import numpy as np
+
+sys.path.insert(0, __file__.rsplit("/bin/", 1)[0])
+
+from nigel_api.camprofile import (  # noqa: E402
+    closures_per_revolution,
+    recover_period,
+    repeatability,
+    revolution_multiple,
+    self_similarity,
+)
+
+WORK_W = 192
+"""Analysis width. Matches bin/measure_squint.py — wide enough to resolve the
+bird, small enough that a multi-minute take fits in memory as uint8."""
+
+HARMONIC_LIMIT = 0.5
+"""Above this, the profile repeats at a sub-multiple and the recovered period
+may be a fraction of a revolution. See camprofile.self_similarity."""
+
+REPEATABILITY_FLOOR = 0.7
+"""Below this the mechanism itself is not repeating and no window read off the
+profile would mean anything."""
+
+MOVING_PERCENTILE = 99.0
+"""Keep pixels above this variance percentile — the ones that actually move.
+
+Exposed as `--percentile` because the right value depends on how much of the
+frame the moving part occupies, and on this bird the wings barely open. Take the
+top 1% of a frame where the subject is small and most of what you keep is
+background noise.
+
+That dilutes rather than corrupts: sign-alignment cancels uncorrelated noise, so
+the failure shows up as a collapsing repeatability score rather than as a
+confident wrong period. Measured on synthetic signal: at 50% noise the period is
+still exactly right but repeatability falls to 0.37, and at 80% the period is
+wrong (5.87s against a true 8.10s) with repeatability at 0.08. Both are well
+under REPEATABILITY_FLOOR, so the gate flags them unproven.
+
+So a failed repeatability gate on a visibly good take means "tighten this" —
+try 99.7 or 99.9 — rather than "re-shoot"."""
+
+
+def probe_fps(clip):
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "stream=avg_frame_rate,r_frame_rate",
+         "-of", "json", clip],
+        capture_output=True, text=True, check=True).stdout
+    stream = json.loads(out)["streams"][0]
+    rate = stream.get("avg_frame_rate") or stream["r_frame_rate"]
+    num, den = rate.split("/")
+    return float(num) / float(den) if float(den) else 30.0
+
+
+def frame_height(clip):
+    """Decoded frame height, measured by decoding one frame.
+
+    NOT derived from the stream dimensions. Phone clips carry a rotation matrix
+    that ffmpeg applies on decode, so a 1920x1080 stream can decode to 1080x1920
+    — a mistake that once sliced a byte stream into the wrong chunk size and
+    produced thousands of garbage bands that all looked like real motion.
+    """
+    out = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", clip,
+         "-vf", f"scale={WORK_W}:-2,format=gray",
+         "-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "-"],
+        capture_output=True, check=True).stdout
+    if not out or len(out) % WORK_W:
+        sys.exit(f"could not determine frame size (got {len(out)} bytes)")
+    return len(out) // WORK_W
+
+
+def motion_signal(clip, percentile=MOVING_PERCENTILE):
+    """One 1-D signal per clip, built from the pixels that actually move.
+
+    Returns (signal, fps). The signal is the mean of the highest-variance
+    pixels, sign-aligned so they reinforce rather than cancel: a pixel on the
+    trailing edge of a moving part brightens exactly when a leading-edge pixel
+    darkens, and averaging them raw would flatten the very motion being tracked.
+    """
+    fps = probe_fps(clip)
+    height = frame_height(clip)
+    proc = subprocess.Popen(
+        ["ffmpeg", "-v", "error", "-i", clip,
+         "-vf", f"scale={WORK_W}:-2,format=gray",
+         "-pix_fmt", "gray", "-f", "rawvideo", "-"],
+        stdout=subprocess.PIPE)
+    size = WORK_W * height
+    frames = []
+    while True:
+        buf = proc.stdout.read(size)
+        if len(buf) < size:
+            break
+        frames.append(np.frombuffer(buf, dtype=np.uint8))
+    proc.stdout.close()
+    proc.wait()
+    if len(frames) < 4:
+        sys.exit(f"clip decoded to only {len(frames)} frames")
+
+    stack = np.asarray(frames, dtype=np.float32)      # (frames, pixels)
+    variance = stack.var(axis=0)
+    if not variance.any():
+        sys.exit("nothing in this clip moves")
+    keep = variance >= np.percentile(variance, percentile)
+    moving = stack[:, keep]
+
+    # Sign-align against the strongest-varying pixel so contributions add.
+    moving = moving - moving.mean(axis=0)
+    reference = moving[:, int(np.argmax(variance[keep]))]
+    signs = np.sign((moving * reference[:, None]).sum(axis=0))
+    signs[signs == 0] = 1.0
+    return (moving * signs).mean(axis=1), fps
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("clip")
+    ap.add_argument("manifest")
+    ap.add_argument("--json")
+    ap.add_argument("--min-period", type=float, default=2.0)
+    ap.add_argument("--max-period", type=float, default=20.0)
+    ap.add_argument("--percentile", type=float, default=MOVING_PERCENTILE,
+                    help="variance percentile for selecting moving pixels; "
+                         "raise it when the subject is small")
+    args = ap.parse_args()
+
+    # Validated here rather than left to the gates. The gates raise ValueError
+    # for "this take cannot support a measurement", and the handler below turns
+    # that into "re-shoot" — advice that cannot fix a bad argument, and which
+    # would hide the real mistake behind a plausible-sounding one.
+    if args.min_period >= args.max_period:
+        print(f"ABORT: --min-period ({args.min_period}) must be below "
+              f"--max-period ({args.max_period}).", file=sys.stderr)
+        return 2
+    if not 0.0 < args.percentile < 100.0:
+        print(f"ABORT: --percentile must be between 0 and 100, "
+              f"got {args.percentile}.", file=sys.stderr)
+        return 2
+
+    with open(args.manifest) as fh:
+        take = json.load(fh)
+
+    if take.get("overflowed") or not take.get("usable"):
+        print("ABORT: the trace overflowed or holds too few closures, so the "
+              "closure interval is not measurable.\n"
+              "Re-run bin/camtrace with fewer --revolutions.", file=sys.stderr)
+        return 2
+
+    if take.get("dry_run"):
+        print("ABORT: this manifest came from `camtrace --dry-run`. Its trace is\n"
+              "synthetic (three closures 2.700s apart) and would score a "
+              "confident\nk=3 against any real clip. Capture a real take first.",
+              file=sys.stderr)
+        return 2
+
+    signal, fps = motion_signal(args.clip, args.percentile)
+
+    # Every gate below raises ValueError when the clip cannot support it — too
+    # short to hold the search range, too still to have variance, too few
+    # revolutions to compare. Those are all the same user-facing problem (the
+    # take is not good enough) and all deserve the instruction to re-shoot,
+    # not a traceback. A 1.5-revolution clip hits this on `repeatability`.
+    try:
+        period = recover_period(signal, fps, args.min_period, args.max_period)
+        mult = revolution_multiple(signal, fps, period)
+        half = self_similarity(signal, fps, mult["revolution_s"], divisor=2)
+        third = self_similarity(signal, fps, mult["revolution_s"], divisor=3)
+        repeat = repeatability(signal, fps, mult["revolution_s"])
+    except ValueError as exc:
+        print(f"ABORT: {exc}\n"
+              "The clip cannot support a measurement. The protocol needs at "
+              "least two full revolutions of\nvisible motion — re-shoot with a "
+              "longer take.", file=sys.stderr)
+        return 2
+
+    interval = sum(take["intervals_s"]) / len(take["intervals_s"])
+    revolution = mult["revolution_s"]
+    verdict = closures_per_revolution(interval, revolution)
+    gates_pass = (half < HARMONIC_LIMIT and third < HARMONIC_LIMIT
+                  and repeat >= REPEATABILITY_FLOOR
+                  and not mult["ambiguous"])
+
+    print(f"\nfundamental (video):    {period:.3f}s   at {fps:.2f} fps")
+    print(f"revolution:             {revolution:.3f}s   "
+          f"({mult['multiple']}x the fundamental, "
+          f"scores {[round(s, 3) for s in mult['scores']]})")
+    print(f"closure interval (trace): {interval:.3f}s   "
+          f"({len(take['closures_us'])} closures, {take['classification']})")
+    print(f"edges per closure:      {take['edges_per_closure']:.1f} "
+          f"({'CHATTER' if take['edges_per_closure'] > 2.5 else 'clean'})")
+    print("\ngates")
+    print(f"  self-similarity @1/2: {half:+.2f}  "
+          f"({'FAIL' if half >= HARMONIC_LIMIT else 'ok'})")
+    print(f"  self-similarity @1/3: {third:+.2f}  "
+          f"({'FAIL' if third >= HARMONIC_LIMIT else 'ok'})")
+    print(f"  repeatability:        {repeat:+.2f}  "
+          f"({'FAIL' if repeat < REPEATABILITY_FLOOR else 'ok'})")
+    print(f"  multiple check:       "
+          f"{'AMBIGUOUS' if mult['ambiguous'] else 'ok'}")
+
+    print(f"\nVERDICT: {verdict['k']} closure(s) per revolution "
+          f"(ratio {verdict['ratio']:.2f}, residual {verdict['residual']:.3f})")
+    if not gates_pass:
+        print("  ⚠ A GATE FAILED — treat this verdict as unproven.")
+        if repeat < REPEATABILITY_FLOOR:
+            print(f"    Repeatability is low. If the bird looked fine in the "
+                  f"take, the signal is probably\n    diluted by background "
+                  f"pixels — re-run with a tighter --percentile "
+                  f"(try {min(99.9, args.percentile + 0.7):.1f}) before "
+                  f"re-shooting.")
+        if half >= HARMONIC_LIMIT or third >= HARMONIC_LIMIT:
+            print("    The profile repeats at a sub-multiple, so the recovered "
+                  "period may be a\n    fraction of a revolution. Re-shooting "
+                  "will not fix that — it is a property\n    of the cam.")
+        if mult["ambiguous"]:
+            print("    The profile scores the same at every multiple of the "
+                  "recovered period.\n    Either the cam's lobes are identical "
+                  "— in which case video CANNOT settle\n    the count and a "
+                  "physical mark on the cam is required — or the signal is\n"
+                  "    too noisy to tell. Try a tighter --percentile first.")
+    if not verdict["confident"]:
+        print("  ⚠ The ratio is not near a whole number, which means the "
+              "closures are unevenly\n    spaced and their mean interval "
+              "describes nothing real. Read 'classification'\n    instead — an "
+              "uneven pattern is a KEY and is the better outcome.")
+
+    if args.json:
+        with open(args.json, "w") as fh:
+            json.dump({
+                "clip": args.clip, "fps": fps,
+                "fundamental_s": period, "revolution_s": revolution,
+                "multiple": mult,
+                "closure_interval_s": interval, "verdict": verdict,
+                "gates": {"half": half, "third": third,
+                          "repeatability": repeat, "pass": gates_pass},
+                "take": take,
+            }, fh, indent=2)
+        print(f"\nwrote {args.json}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

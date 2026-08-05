@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Turn a Kapu Tracker /api/drinks response into one spoken sentence.
+
+Reads the JSON array on stdin, writes Nigel's answer on stdout. Empty output
+means "no usable answer" — bin/ask-bird's check_drink_db treats that as a miss
+and falls through to the LLM, so failing silently here is correct behaviour
+rather than a bug.
+
+This is tier 3a's formatter. It previously existed only as an untracked file
+in ~/.local/bin on the Dell, was lost at some point, and took tier 3a down
+with it — every drink lookup fell through to a 5-45s LLM call instead of a
+~200ms database hit. It lives in the repo now so a rebuild cannot lose it
+again.
+
+The output is SPOKEN by edge-tts, which drives two constraints that matter
+more than they look:
+
+  * No abbreviations. "oz" is read aloud as "oh zed" in a British voice, so
+    units are expanded to words. This matches the character rules in README
+    ("ounces" not "oz").
+  * Fractions must be said the way a bartender says them — "half an ounce",
+    not "zero point five ounces".
+"""
+import json
+import sys
+
+# Spoken forms. Singular/plural picked by amount.
+UNITS = {
+    "oz":     ("ounce", "ounces"),
+    "ml":     ("millilitre", "millilitres"),
+    "cl":     ("centilitre", "centilitres"),
+    "dash":   ("dash", "dashes"),
+    "dashes": ("dash", "dashes"),
+    "drop":   ("drop", "drops"),
+    "tsp":    ("teaspoon", "teaspoons"),
+    "tbsp":   ("tablespoon", "tablespoons"),
+    "barspoon": ("barspoon", "barspoons"),
+    "cup":    ("cup", "cups"),
+    "part":   ("part", "parts"),
+    "piece":  ("piece", "pieces"),
+    "leaf":   ("leaf", "leaves"),
+    "sprig":  ("sprig", "sprigs"),
+    "wedge":  ("wedge", "wedges"),
+    "slice":  ("slice", "slices"),
+}
+
+# Fractions a bartender actually says out loud.
+FRACTIONS = {
+    0.125: "an eighth of",
+    0.25:  "a quarter",
+    0.333: "a third of",
+    0.375: "three eighths of",
+    0.5:   "half",
+    0.625: "five eighths of",
+    0.666: "two thirds of",
+    0.75:  "three quarters of",
+}
+
+WHOLE = {
+    1: "one", 2: "two", 3: "three", 4: "four", 5: "five",
+    6: "six", 7: "seven", 8: "eight", 9: "nine", 10: "ten",
+}
+
+
+def say_amount(amount, unit):
+    """Render `amount` of `unit` as speech.
+
+    Returns "" when there is no amount, so callers can fall back to naming the
+    ingredient bare ("a splash of soda" reads better than "None ounces").
+    """
+    if amount is None:
+        return ""
+    try:
+        amount = float(amount)
+    except (TypeError, ValueError):
+        return ""
+    if amount <= 0:
+        return ""
+
+    key = (unit or "").strip().lower()
+    singular, plural = UNITS.get(key, (key, key))
+
+    # Bitters and absinthe are stored as tiny volumes — the Zombie carries
+    # Pernod and Angostura at 0.03 oz, which is the database writing down a
+    # dash (a dash is about a thirty-second of an ounce). Spoken as a decimal
+    # these round to nothing and used to come out as "0 ounces of Pernod".
+    if key in ("oz", "ml", "cl") and amount < 0.125:
+        per_dash = 0.03125 if key == "oz" else (0.9 if key == "ml" else 0.09)
+        dashes = max(1, round(amount / per_dash))
+        return "a dash" if dashes == 1 else f"{WHOLE.get(dashes, str(dashes))} dashes"
+
+    whole = int(amount)
+    frac = round(amount - whole, 3)
+    frac_word = FRACTIONS.get(frac)
+
+    # No unit at all: "two mint leaves" style, or bare count.
+    if not singular:
+        return WHOLE.get(whole, str(whole)) if frac == 0 else str(amount)
+
+    # Pure fraction: "half an ounce", "a quarter ounce"
+    if whole == 0 and frac_word:
+        article = "an" if singular[0] in "aeiou" else "a"
+        if frac_word == "half":
+            return f"half {article} {singular}"
+        if frac_word.endswith(" of"):
+            return f"{frac_word} {article} {singular}"
+        return f"{frac_word} {singular}"
+
+    # Whole plus fraction: "an ounce and a half"
+    if whole >= 1 and frac_word:
+        head = "an" if (whole == 1 and singular[0] in "aeiou") else \
+               ("a" if whole == 1 else WHOLE.get(whole, str(whole)))
+        noun = singular if whole == 1 else plural
+        tail = frac_word[:-3] if frac_word.endswith(" of") else frac_word
+        if not tail.startswith(("a ", "an ", "three", "five", "two")):
+            tail = f"a {tail}"
+        return f"{head} {noun} and {tail}"
+
+    # Clean whole number. A zero here means the amount was some fraction we
+    # have no words for; say nothing rather than "0 ounces" and let the caller
+    # name the ingredient bare.
+    if whole == 0:
+        return ""
+    noun = singular if whole == 1 else plural
+    head = ("an" if singular[0] in "aeiou" else "a") if whole == 1 \
+        else WHOLE.get(whole, str(whole))
+    return f"{head} {noun}"
+
+
+def pick(drinks, wanted=None):
+    """Choose the best record.
+
+    The API ranks by its own relevance, which is not always what was asked
+    for — searching "mai tai" returns "Breakfast Mai Tai" first. Prefer an
+    exact name match before falling back to the API's first result.
+    """
+    if not drinks:
+        return None
+    if wanted:
+        w = wanted.strip().lower()
+        for d in drinks:
+            if (d.get("name") or "").strip().lower() == w:
+                return d
+    return drinks[0]
+
+
+def join(parts):
+    """Oxford-comma join — it is being spoken, so the final 'and' matters."""
+    parts = [p for p in parts if p]
+    if not parts:
+        return ""
+    if len(parts) == 1:
+        return parts[0]
+    if len(parts) == 2:
+        return f"{parts[0]} and {parts[1]}"
+    return ", ".join(parts[:-1]) + ", and " + parts[-1]
+
+
+def main():
+    raw = sys.stdin.read().strip()
+    if not raw:
+        return 1
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return 1
+    if isinstance(data, dict):
+        data = data.get("results") or data.get("drinks") or [data]
+    if not isinstance(data, list):
+        return 1
+
+    drink = pick(data, sys.argv[1] if len(sys.argv) > 1 else None)
+    if not drink:
+        return 1
+
+    name = (drink.get("name") or "").strip()
+    ingredients = drink.get("ingredients") or []
+    if not name or not ingredients:
+        return 1
+
+    ingredients = sorted(ingredients, key=lambda i: i.get("sort_order") or 0)
+
+    parts = []
+    for ing in ingredients:
+        label = (ing.get("name") or ing.get("canonical_name") or "").strip()
+        if not label:
+            continue
+        amount = say_amount(ing.get("amount"), ing.get("unit"))
+        parts.append(f"{amount} of {label}" if amount else label)
+
+    if not parts:
+        return 1
+
+    print(f"A {name} is {join(parts)}.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

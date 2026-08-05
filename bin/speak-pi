@@ -1,0 +1,29 @@
+#!/bin/bash
+# speak-pi — Local TTS for Nigel on the Dell
+# Usage: speak-pi "text to speak"
+#
+# Every path here is per-invocation. It used to render to fixed /tmp/pi_*.wav
+# names, which is a race as soon as two speak-pi calls overlap — and auto mode
+# fires routines on a timer, so they do. Playback is queued API-side now, which
+# widens the window further: speak-pi returns only once beakplay returns, so a
+# clip can sit in the queue while a second invocation overwrites the very file
+# waiting to be played. Same bug class that was wiping the ask-bird answer WAV.
+TEXT="$1"
+[ -z "$TEXT" ] && exit 1
+
+BASE="/tmp/pi_speak_$$"
+PROMPT="$BASE.txt"
+RAW="$BASE.raw.wav"
+OUT="$BASE.wav"
+
+# Leave nothing behind, however this exits.
+cleanup() { rm -f "$PROMPT" "$RAW" "$OUT" "$BASE.partial.wav"; }
+trap cleanup EXIT
+
+echo "$TEXT" > "$PROMPT"
+python3 -m edge_tts --voice en-GB-RyanNeural --write-media "$RAW" -f "$PROMPT" 2>/dev/null || exit 1
+ffmpeg -y -i "$RAW" -af 'asetrate=24000*2^(4/12),aresample=24000,atempo=1/2^(4/12),equalizer=f=3150:t=q:w=0.5:g=20,equalizer=f=6000:t=q:w=1:g=12,acrusher=bits=6:mode=log:aa=1,loudnorm=I=-14:LRA=7:TP=-1.5' -ar 24000 -ac 1 -sample_fmt s16 "$BASE.partial.wav" 2>/dev/null || exit 1
+
+# ffmpeg writes progressively; move into place so a reader sees a whole WAV.
+mv -f "$BASE.partial.wav" "$OUT"
+beakplay "$OUT" 2>/dev/null

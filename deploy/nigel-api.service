@@ -1,0 +1,41 @@
+[Unit]
+Description=Nigel API — consolidated control daemon
+Documentation=https://github.com/kapu/nigel-ask-bird
+After=network.target sound.target
+
+# Runs as a systemd USER unit (~/.config/systemd/user/nigel-api.service), not
+# a system unit. Install: cp deploy/nigel-api.service ~/.config/systemd/user/
+# && systemctl --user daemon-reload && systemctl --user enable --now nigel-api.
+# Production layers two local drop-ins on top of this file, in
+# ~/.config/systemd/user/nigel-api.service.d/, neither of which is committed:
+#   - token.conf: sets HASS_TOKEN (secret, deliberately kept out of the repo).
+#   - usb-transport.conf: sets NIGEL_ESP32_HOST — see below. As of this file,
+#     the checked-in default already matches that drop-in, but keep the
+#     drop-in in place in case this default ever needs to change again for
+#     local dev.
+
+[Service]
+Type=simple
+ExecStart=/home/steve/nigel-ask-bird/bin/nigel-api
+Restart=always
+RestartSec=5
+Environment=HOME=/home/steve
+# .hermes-venv/bin is required — ask-bird shells out to the Hermes venv for the
+# LLM call. It was previously only in the installed unit and missing here, so
+# reinstalling this file used to silently break /nigel/ask.
+Environment=PATH=/usr/bin:/usr/local/bin:/home/steve/.local/bin:/home/steve/.hermes-venv/bin
+# Since 2026-08-02, production talks to the ESP32 over USB serial, not WiFi:
+# esp32-bridge.service (deploy/esp32-bridge.service) owns /dev/nigel-esp32 and
+# exposes it as a TCP↔serial bridge on 127.0.0.1:5000, so the API always
+# reaches the bird at localhost regardless of which board is plugged in.
+# The board's mDNS hostname (esp-1.local, formerly pinned here to dodge a
+# flaky DHCP lease and an 18% WiFi packet-loss floor) is no longer in this
+# data path at all — board selection now happens at the bridge layer, by
+# which physical board is plugged into the USB port /dev/nigel-esp32 points
+# at. Do not revert this to a *.local hostname; that would silently bypass
+# the bridge and put the API back on the lossy WiFi path.
+Environment=NIGEL_ESP32_HOST=127.0.0.1
+WorkingDirectory=/home/steve/nigel-ask-bird
+
+[Install]
+WantedBy=default.target

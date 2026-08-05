@@ -1,0 +1,45 @@
+# Runtime & cache
+caches/*.json
+/tmp/
+*.wav
+*.mp3
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.pytest_cache/
+
+# Environment
+.venv/
+.env
+
+# Firmware credentials — see secrets.h.example alongside it
+secrets.h
+
+# OS
+.DS_Store
+*.swp
+*~
+
+# Logs
+*.log
+nohup.out
+
+# Debug
+*.debug.log
+.debug/
+.venv-dev
+
+# Firmware build artifacts
+**/build/
+# Flashable images are BUILT, never committed. A tracked merged.bin went 21
+# source commits stale without anything noticing, and flashing it would have
+# silently reverted two weeks of firmware work. Build it instead:
+#   cd nigel_firmware/nigel_esp32_production
+#   arduino-cli compile --fqbn esp32:esp32:esp32 --export-binaries .
+*.merged.bin
+
+# Editor/backup files
+*.ino.bak

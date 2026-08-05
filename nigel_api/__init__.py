@@ -1,0 +1,1 @@
+"""Nigel API — consolidated control daemon for Nigel the bartender bird."""

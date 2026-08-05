@@ -1,0 +1,79 @@
+#!/bin/bash
+# nigel-voice — Generate Nigel audio from text using edge-tts + ffmpeg shrill chain
+#
+# Writes to /tmp/bird_out.wav by default. Set NIGEL_VOICE_OUT to render
+# somewhere else, which any caller that runs CONCURRENTLY with speech must do:
+# this script wipes its output before writing, so a background render sharing
+# the default path deletes the answer WAV out from under the bird while it is
+# still being spoken. That is exactly what the pool refresh used to do —
+# harmless-looking until playback started reading the file properly, at which
+# point the answer came out with no beak motion because the API got a truncated
+# WAV. Intermediates are derived from the output path for the same reason.
+TEXT="$1"
+
+if [ -z "$TEXT" ]; then
+    echo "Usage: nigel-voice 'text to speak'"
+    echo "       NIGEL_VOICE_OUT=/tmp/other.wav nigel-voice 'text'"
+    exit 1
+fi
+
+OUT="${NIGEL_VOICE_OUT:-/tmp/bird_out.wav}"
+BASE="${OUT%.wav}"
+TTS="${BASE}.tts.wav"
+PROMPT="${BASE}.prompt.txt"
+
+# Wipe stale audio
+rm -f "$TTS" "$OUT" "$PROMPT"
+
+# Write text with year normalization
+echo "$TEXT" > "$PROMPT"
+
+PROMPT="$PROMPT" python3 << 'EOF'
+import os
+import re
+
+prompt = os.environ['PROMPT']
+with open(prompt) as f:
+    text = f.read()
+
+year_map = {
+    '1911': 'nineteen-eleven', '1918': 'nineteen-eighteen', '1919': 'nineteen-nineteen',
+    '1934': 'nineteen thirty-four', '1941': 'nineteen forty-one', '1944': 'nineteen forty-four',
+    '1954': 'nineteen fifty-four', '1958': 'nineteen fifty-eight', '1978': 'nineteen seventy-eight',
+    '1987': 'nineteen eighty-seven',
+}
+for year, words in sorted(year_map.items(), key=lambda x: -len(x[0])):
+    text = text.replace(year, words)
+
+text = text.replace('Club.', 'Club')
+
+with open(prompt, 'w') as f:
+    f.write(text)
+EOF
+
+# edge-tts
+python3 -m edge_tts --voice en-GB-RyanNeural --write-media "$TTS" -f "$PROMPT" 2>/dev/null
+if [ ! -f "$TTS" ] || [ ! -s "$TTS" ]; then
+    echo "ERR_NO_TTS" >&2
+    exit 1
+fi
+
+# Shrill chain. ffmpeg writes the output file progressively, so render to a
+# scratch name and move it into place — a reader that opens $OUT now sees either
+# nothing or a complete WAV, never a half-written header.
+ffmpeg -y -i "$TTS" \
+    -af "asetrate=24000*2^(4/12),aresample=24000,atempo=1/2^(4/12),\
+         equalizer=f=3150:t=q:w=0.5:g=20,\
+         equalizer=f=6000:t=q:w=1:g=12,\
+         acrusher=bits=6:mode=log:aa=1,\
+         loudnorm=I=-14:LRA=7:TP=-1.5" \
+    -ar 24000 -ac 1 -sample_fmt s16 \
+    "${BASE}.partial.wav" 2>/dev/null
+
+if [ ! -f "${BASE}.partial.wav" ] || [ ! -s "${BASE}.partial.wav" ]; then
+    rm -f "${BASE}.partial.wav"
+    echo "ERR_NO_PROCESSED" >&2
+    exit 1
+fi
+
+mv -f "${BASE}.partial.wav" "$OUT"

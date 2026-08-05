@@ -125,7 +125,9 @@ def wired(monkeypatch):
     # (not dependency-injected) — its touch() writes a live timestamp to the
     # real ~/.nigel_cache/mode_last_activity. Stub it so these tests never
     # touch that file.
+    touch_calls = []
     async def fake_touch():
+        touch_calls.append(True)
         return None
     monkeypatch.setattr(main_module.mode_mgr, "touch", fake_touch)
 
@@ -135,6 +137,7 @@ def wired(monkeypatch):
         "esp32": fake_esp32,
         "played": played,
         "monkeypatch": monkeypatch,
+        "touch_calls": touch_calls,
     }
 
 
@@ -310,6 +313,106 @@ class TestAskWithAlexaTts:
         client.post("/nigel/ask-with-alexa-tts", json={"question": "what time is it"})
 
         assert wired["played"] == ["/tmp/nigel_fine_ask_cached.wav"]
+
+
+class TestSpeakEndpoints:
+    def test_prepare_rejects_empty_text(self, wired):
+        client = TestClient(main_module.app)
+
+        resp = client.post("/nigel/speak/prepare", json={"text": "   "})
+
+        assert resp.status_code == 400
+
+    def test_prepare_returns_total_and_fires_synthesize_job(self, wired):
+        monkeypatch = wired["monkeypatch"]
+        monkeypatch.setattr(main_module, "speak_prepare", lambda text: (3, {"fake": "job"}))
+
+        fired = {"called": False, "job": None}
+        async def fake_synth_job(job):
+            fired["called"] = True
+            fired["job"] = job
+        monkeypatch.setattr(main_module, "speak_synthesize_job", fake_synth_job)
+
+        client = TestClient(main_module.app)
+        resp = client.post("/nigel/speak/prepare", json={"text": "Hi. There. Now."})
+
+        assert resp.status_code == 200
+        assert resp.json() == {"total": 3}
+        # _fire_and_forget schedules a task rather than awaiting it inline,
+        # so give the event loop one tick to run it before asserting.
+        import time as _time
+        for _ in range(50):
+            if fired["called"]:
+                break
+            _time.sleep(0.01)
+        assert fired["called"] is True
+        assert fired["job"] == {"fake": "job"}, \
+            "the job dict returned by speak_prepare() must be passed through to speak_synthesize_job()"
+
+    def test_status_returns_the_job_snapshot(self, wired):
+        monkeypatch = wired["monkeypatch"]
+        monkeypatch.setattr(
+            main_module, "speak_status",
+            lambda: {"state": "synthesizing", "done": 1, "total": 3, "error": None},
+        )
+
+        client = TestClient(main_module.app)
+        resp = client.get("/nigel/speak/status")
+
+        assert resp.status_code == 200
+        assert resp.json() == {"state": "synthesizing", "done": 1, "total": 3, "error": None}
+
+    def test_play_returns_409_when_not_ready(self, wired):
+        monkeypatch = wired["monkeypatch"]
+        monkeypatch.setattr(
+            main_module, "speak_status",
+            lambda: {"state": "idle", "done": 0, "total": 0, "error": None},
+        )
+
+        client = TestClient(main_module.app)
+        resp = client.post("/nigel/speak/play")
+
+        assert resp.status_code == 409
+        assert wired["daemon"].calls == [], \
+            "must reject before touching the idle daemon"
+        assert wired["touch_calls"] == [], \
+            "must reject before touching the activity timer, same as a validation failure elsewhere"
+
+    def test_play_touches_mode_activity_on_success(self, wired):
+        """Prepare and Play can be minutes apart while the user reads their
+        script — Play must refresh the mode-activity timeout itself rather
+        than relying on Prepare's earlier touch()."""
+        monkeypatch = wired["monkeypatch"]
+        monkeypatch.setattr(
+            main_module, "speak_status",
+            lambda: {"state": "ready", "done": 2, "total": 2, "error": None},
+        )
+        async def fake_play(esp32):
+            return {"ok": True, "duration_ms": 42.0}
+        monkeypatch.setattr(main_module, "speak_play", fake_play)
+
+        client = TestClient(main_module.app)
+        resp = client.post("/nigel/speak/play")
+
+        assert resp.status_code == 200
+        assert wired["touch_calls"] == [True]
+
+    def test_play_pauses_and_resumes_idle_daemon_around_playback(self, wired):
+        monkeypatch = wired["monkeypatch"]
+        monkeypatch.setattr(
+            main_module, "speak_status",
+            lambda: {"state": "ready", "done": 2, "total": 2, "error": None},
+        )
+        async def fake_play(esp32):
+            return {"ok": True, "duration_ms": 42.0}
+        monkeypatch.setattr(main_module, "speak_play", fake_play)
+
+        client = TestClient(main_module.app)
+        resp = client.post("/nigel/speak/play")
+
+        assert resp.status_code == 200
+        assert resp.json() == {"ok": True, "duration_ms": 42.0}
+        assert wired["daemon"].calls == ["pause_idle", "resume_idle"]
 
 
 class TestAudioDrain:

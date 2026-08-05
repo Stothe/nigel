@@ -18,6 +18,7 @@ a clear stub response when the pipeline is disabled. The rest of the API
 import asyncio
 import logging
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -25,7 +26,7 @@ import sys
 import time
 from datetime import datetime
 
-from .audio import play_wav
+from .audio import play_wav, playback_generation
 
 logger = logging.getLogger(__name__)
 
@@ -254,20 +255,20 @@ async def _fetch_remote_text(question: str) -> dict:
     }
 
 
-async def _synthesize_and_play(text: str, esp32) -> str | None:
-    """Synthesize *text* locally via nigel-voice and play it through the
-    existing playback path. Returns an error string on failure, None on
-    success — never raises. Kept separate from the text-fetch step so a
-    synthesis/playback failure is diagnosable independently of a successful
-    Dell round trip (was it the network, the Dell, synthesis, or playback?).
+async def _synthesize(text: str) -> tuple[str | None, str | None]:
+    """Render *text* to a fresh temp WAV via nigel-voice. Returns
+    (wav_path, error) — never raises; wav_path is None iff error is not.
+
+    Split out of _synthesize_and_play so Speak n Spell can render chunks
+    ahead of playback (see speak_synthesize_job()) without also playing them.
     """
     if _NIGEL_VOICE is None:
-        return "nigel-voice not found on this machine"
+        return None, "nigel-voice not found on this machine"
 
     # Render to a per-call path rather than nigel-voice's shared default.
-    # nigel-voice wipes its output before writing, so two overlapping asks would
-    # have the second one delete the first's audio mid-playback — and playback
-    # is queued now, so "mid-playback" includes sitting in the queue.
+    # nigel-voice wipes its output before writing, so two overlapping calls
+    # would have the second one delete the first's audio mid-playback — and
+    # playback is queued now, so "mid-playback" includes sitting in the queue.
     out_wav = f"{SYNTH_WAV[:-4]}_{os.getpid()}_{int(time.time() * 1000)}.wav"
 
     try:
@@ -277,14 +278,39 @@ async def _synthesize_and_play(text: str, esp32) -> str | None:
             stdout=asyncio.subprocess.DEVNULL,
         )
     except asyncio.TimeoutError:
-        return "nigel-voice synthesis timed out after 30s"
+        return None, "nigel-voice synthesis timed out after 30s"
     except Exception as e:
         logger.exception("local nigel-voice synthesis failed")
-        return str(e)
+        return None, str(e)
 
     if returncode != 0 or not os.path.exists(out_wav):
         stderr_text = stderr.decode("utf-8", errors="replace") if stderr else ""
-        return f"nigel-voice failed: {stderr_text[:200] or 'no output WAV'}"
+        return None, f"nigel-voice failed: {stderr_text[:200] or 'no output WAV'}"
+
+    return out_wav, None
+
+
+def _remove_synth_artifacts(wav_path: str):
+    """Delete a rendered WAV and the sidecar files nigel-voice writes
+    alongside it (.tts.wav, .prompt.txt) — see NIGEL_VOICE_OUT in
+    nigel-voice. Safe to call even if some/all are already gone."""
+    for path in (wav_path, f"{wav_path[:-4]}.tts.wav", f"{wav_path[:-4]}.prompt.txt"):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+async def _synthesize_and_play(text: str, esp32) -> str | None:
+    """Synthesize *text* locally via nigel-voice and play it through the
+    existing playback path. Returns an error string on failure, None on
+    success — never raises. Kept separate from the text-fetch step so a
+    synthesis/playback failure is diagnosable independently of a successful
+    Dell round trip (was it the network, the Dell, synthesis, or playback?).
+    """
+    out_wav, error = await _synthesize(text)
+    if error:
+        return error
 
     try:
         # No beak arguments — play_wav reads them from nigel.conf.
@@ -293,14 +319,215 @@ async def _synthesize_and_play(text: str, esp32) -> str | None:
         logger.exception("local playback failed")
         return f"playback failed: {e}"
     finally:
-        for leftover in (out_wav, f"{out_wav[:-4]}.tts.wav",
-                         f"{out_wav[:-4]}.prompt.txt"):
-            try:
-                os.remove(leftover)
-            except OSError:
-                pass
+        _remove_synth_artifacts(out_wav)
 
     return None
+
+
+# ── Speak n Spell ──
+# Say arbitrary text verbatim, bypassing ask_pipeline()'s LLM/routing/cache
+# layer entirely. Single-job state (not a job-ID registry) because this
+# dashboard is single-operator — see docs/superpowers/specs/
+# 2026-08-05-speak-n-spell-design.md.
+
+_speak_job = {"state": "idle", "done": 0, "total": 0, "chunks": [], "error": None}
+
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+
+
+def _split_speech_chunks(text: str) -> list[str]:
+    """Split *text* into sentence-sized chunks for sequential synthesis.
+
+    Falls back to the whole trimmed string as a single chunk when there's no
+    terminal punctuation to split on (e.g. a short phrase with no period).
+    """
+    stripped = text.strip()
+    if not stripped:
+        return []
+    parts = [p.strip() for p in _SENTENCE_SPLIT_RE.split(stripped) if p.strip()]
+    return parts or [stripped]
+
+
+def _speak_cleanup_job():
+    """Delete any WAV files (and their nigel-voice sidecar files) belonging
+    to the current job and clear the list. Safe to call when there's
+    nothing to clean."""
+    for path in _speak_job["chunks"]:
+        _remove_synth_artifacts(path)
+    _speak_job["chunks"] = []
+
+
+def speak_prepare(text: str) -> tuple[int, dict]:
+    """Start a new speak-n-spell job for *text*: split it into chunks and
+    mark the job "synthesizing". Returns (chunk count, job dict).
+
+    Synthesis itself is NOT run here — pass the returned job dict to
+    speak_synthesize_job() as a detached background task right after, so the
+    HTTP handler can return the chunk count immediately while rendering
+    continues in the background. Discards any WAVs left over from a
+    previous prepared-but-unplayed job.
+
+    Returns the job dict rather than requiring the caller to read the
+    _speak_job global: asyncio.create_task() schedules a coroutine but does
+    not run its body immediately, so if speak_synthesize_job() read the
+    global itself when it first got scheduling time, two prepare() calls in
+    quick succession could both end up with their tasks reading the SAME
+    (second) job — neither task's identity guard would ever fire, since both
+    agree with the current global, and both would render into one job's
+    chunks list. Capturing the dict here, at call time, eliminates that race
+    by construction rather than narrowing its window.
+    """
+    global _speak_job
+    _speak_cleanup_job()
+    chunks = _split_speech_chunks(text)
+    job = {
+        "state": "synthesizing", "done": 0, "total": len(chunks),
+        "chunks": [], "error": None, "pending": chunks,
+    }
+    _speak_job = job
+    return len(chunks), job
+
+
+async def speak_synthesize_job(job: dict):
+    """Background task: render every chunk speak_prepare() queued into
+    *job*, in order, updating it as each one lands. Never raises — a
+    synthesis failure is recorded into the job's "error" field instead, and
+    the loop stops there rather than skipping ahead to later chunks.
+
+    Takes the job dict as an explicit parameter — captured by the CALLER at
+    speak_prepare() time — rather than reading the _speak_job module global
+    when this coroutine's body first runs. See speak_prepare()'s docstring
+    for why reading the global here instead would reopen the exact race
+    this signature exists to close.
+
+    After each chunk renders, also checks whether this job has since been
+    superseded (job is not _speak_job). If so, nothing will ever read this
+    job's chunks list again — the WAV just rendered, and any already
+    collected, would otherwise leak on disk forever — so it cleans those up
+    and stops rather than wasting further synthesis on a job nobody will
+    play.
+    """
+    for chunk_text in job["pending"]:
+        wav_path, error = await _synthesize(chunk_text)
+        if job is not _speak_job:
+            if wav_path:
+                _remove_synth_artifacts(wav_path)
+            for leftover in job["chunks"]:
+                _remove_synth_artifacts(leftover)
+            return
+        if error:
+            job["state"] = "error"
+            job["error"] = error
+            return
+        job["chunks"].append(wav_path)
+        job["done"] += 1
+    job["state"] = "ready"
+
+
+def speak_status() -> dict:
+    """Snapshot of the current job for polling. Omits internal fields
+    (`chunks` full paths, `pending`) that the frontend has no use for."""
+    return {
+        "state": _speak_job["state"],
+        "done": _speak_job["done"],
+        "total": _speak_job["total"],
+        "error": _speak_job["error"],
+    }
+
+
+def _speak_finish(job: dict):
+    """Clean up and reset *job* to idle — but only if it's still the
+    current job. If a newer speak_prepare() has already superseded it
+    (reassigned _speak_job to a different dict), touching the global here
+    would corrupt the new job's in-progress state instead of resetting the
+    one that actually just finished playing.
+    """
+    global _speak_job
+    if job is not _speak_job:
+        return
+    _speak_cleanup_job()
+    _speak_job["state"] = "idle"
+    _speak_job["done"] = 0
+    _speak_job["total"] = 0
+
+
+def _speak_finish_after_success(job: dict):
+    """Handle end-of-job bookkeeping after a FULLY successful play — the
+    only exit path from speak_play() that keeps the rendered WAVs around
+    instead of deleting them, so the same prepared script can be replayed
+    immediately without re-synthesizing.
+
+    If *job* is still the current job, reset its state back to "ready"
+    (leaving chunks/done/total untouched — they're still valid, the audio
+    is still on disk and still fully rendered) rather than resetting to
+    idle and deleting files the way _speak_finish() does. The next
+    speak_prepare() call will clean these WAVs up via
+    _speak_cleanup_job(), same as it already does for any unplayed
+    prepared job — no separate cleanup path is needed.
+
+    If *job* has since been superseded (a new speak_prepare() landed while
+    this one was playing), there is no "ready" state left to restore it
+    to — nothing will ever read or play this job again, and nothing else
+    will ever clean up its files, so they'd leak on disk forever. Clean
+    them up directly here instead, mirroring how speak_synthesize_job()
+    cleans up a superseded job's own renders.
+    """
+    if job is not _speak_job:
+        for wav_path in job["chunks"]:
+            _remove_synth_artifacts(wav_path)
+        return
+    job["state"] = "ready"
+
+
+async def speak_play(esp32) -> dict:
+    """Play the current job's prepared chunks in order.
+
+    Requires _speak_job["state"] == "ready" — the /nigel/speak/play endpoint
+    is expected to check speak_status() first and reject with 409 before
+    calling this, but this function also guards it directly since it never
+    raises either way.
+
+    Bails early if /nigel/audio/stop lands mid-sequence: play_wav() silently
+    drops the one clip that was interrupted or queued rather than raising,
+    so without checking playback_generation() between chunks a stop would
+    only cut whichever chunk was playing at that instant and the loop would
+    sail on into the next one.
+
+    Captures the job dict once at the start and operates on it (job["chunks"])
+    for the rest of the function, then hands it to a finish helper at every
+    exit path rather than resetting the _speak_job global directly. If a
+    speak_prepare() call lands while this loop is mid-flight, _speak_job gets
+    reassigned to a new dict — resetting/cleaning up via the global at that
+    point would stomp the NEW job's in-progress state instead of the one that
+    actually just finished playing.
+
+    The stop-detected and playback-exception exit paths call _speak_finish()
+    — clean up the WAVs and reset to "idle", as before. The success exit
+    path calls _speak_finish_after_success() instead: it leaves the WAVs on
+    disk and resets state to "ready" (rather than "idle") so the same
+    prepared script can be replayed immediately without re-synthesizing.
+    """
+    if _speak_job["state"] != "ready":
+        return {"ok": False, "error": f"nothing ready to play (state={_speak_job['state']})"}
+
+    job = _speak_job
+    t0 = time.time()
+    generation = playback_generation()
+
+    for wav_path in job["chunks"]:
+        if playback_generation() != generation:
+            _speak_finish(job)
+            return {"ok": False, "error": "stopped"}
+        try:
+            await play_wav(esp32, wav_path)
+        except Exception as e:
+            logger.exception("speak_play: playback failed")
+            _speak_finish(job)
+            return {"ok": False, "error": f"playback failed: {e}"}
+
+    duration_ms = (time.time() - t0) * 1000
+    _speak_finish_after_success(job)
+    return {"ok": True, "duration_ms": duration_ms}
 
 
 def _log_qa(question: str, response: str, duration_ms: float):

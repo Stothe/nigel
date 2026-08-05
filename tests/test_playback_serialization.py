@@ -201,6 +201,12 @@ def test_stop_playback_bumps_generation(monkeypatch, wav):
     asyncio.run(run())
 
 
+def test_playback_generation_reflects_stops():
+    initial = audio.playback_generation()
+    audio._playback_generation += 1
+    assert audio.playback_generation() == initial + 1
+
+
 def test_unset_beak_params_come_from_config(monkeypatch, wav):
     """A caller that omits beak params gets nigel.conf, not stale defaults.
 

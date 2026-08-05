@@ -16,8 +16,7 @@ reverse engineering).
 | Dell thin client (Linux) | Host: wake word, speech pipeline, API, LLM — see `HOW-IT-WORKS.md` |
 | USB microphone (lavalier) | Input for the wake-word listener |
 | Powered speaker on the host (`plughw:0,0`) | Nigel's voice — audio never routes through the ESP32 |
-
-<!-- FILL ME: motor supply — voltage and source feeding TB6612 VM (batteries? bench supply? USB 5V?) -->
+| USB wall charger (5 V) | Motor supply — a USB cable feeds TB6612 VM, separate from the ESP32's own USB link |
 
 ## ESP32 pin map
 
@@ -59,8 +58,10 @@ Two brushed DC motors, everything else is cams:
   eye motion is firmware-timed (`docs/EYE_PRIMITIVES.md`).
 
 All switches wire to GND and rely on internal pull-ups — no external
-resistors. TB6612 logic side runs on the ESP32's 3V3; motor side (VM) is a
-separate supply sharing common ground.
+resistors. TB6612 logic side runs on the ESP32's 3V3; the motor side (VM)
+is 5 V from a dedicated USB wall charger (a sacrificed USB cable), sharing
+common ground with the ESP32. The toy's original motors are happy on 5 V,
+and a phone charger delivers more stall current than they'll ever ask for.
 
 ## Host link
 

@@ -82,9 +82,26 @@ body_anim() {
     python3 ~/.local/bin/nigel_body_anim.py "$@"
 }
 
+# Keep the bird alive through the WHOLE LLM wait. The API's think loop
+# gestures across every gap — between stalling fillers and through the tail
+# wait for the answer — and yields motor1 whenever a clip is actually
+# playing (playback drives the body itself then). Without this he moves only
+# while a filler is out of the beak and dead-stops in between, which reads
+# as Nigel having simply quit.
+body_think_start() {
+    [ "$NIGEL_ASK_TEXT_ONLY" = "1" ] && return 0
+    curl -s -o /dev/null -m 2 -X POST \
+        "$NIGEL_API_URL/nigel/body/think?seconds=${1:-120}" 2>/dev/null
+}
+
+body_think_stop() {
+    [ "$NIGEL_ASK_TEXT_ONLY" = "1" ] && return 0
+    curl -s -o /dev/null -m 2 -X POST "$NIGEL_API_URL/nigel/body/stop" 2>/dev/null
+}
+
 # audio_stop as well as the job kill: the sound is played by the API now, so
 # killing our own children no longer silences the bird.
-shut_up() { echo " stopping"; kill "$(jobs -p)" 2>/dev/null; audio_stop; exit 0; }
+shut_up() { echo " stopping"; kill "$(jobs -p)" 2>/dev/null; audio_stop; body_think_stop; exit 0; }
 trap shut_up SIGINT SIGTERM
 
 # Idle animation daemon lifecycle
@@ -940,7 +957,10 @@ process_question() {
             return 0
         fi
     fi
-    # Start body animation during cache miss (120s max)
+    # Start body animation during cache miss (120s max). body_think_start is
+    # the real mover when the API is up; body_anim is the API-down fallback
+    # (it no-ops otherwise, so the two never fight over motor1).
+    body_think_start 120
     body_anim 120 &
     BODY_PID=$!
     # Clear stale transition text HERE, in the parent, before dispatching the
@@ -986,6 +1006,10 @@ process_question() {
             play_audio
         fi
     fi
+    # The answer (or fallback) has finished playing — hand the body back.
+    # Left running, the think loop would resume gesturing after the answer
+    # and fight the idle daemon that resume_idle is about to wake.
+    body_think_stop
     return 0
 }
 

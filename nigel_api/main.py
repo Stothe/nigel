@@ -36,7 +36,7 @@ from .config import (
 from . import bodycam, performance, switchtest
 from .motor import MotorCommand
 from .audio import (play_wav, stop_playback, talking_body_loop, drain_pending,
-                    animate_until_speaking, wav_duration)
+                    animate_until_speaking, animate_while_thinking, wav_duration)
 from .routines import _weather_routine
 from .daemon_manager import DaemonManager
 from .ask import ask_pipeline, speak_prepare, speak_synthesize_job, speak_status, speak_play
@@ -971,10 +971,11 @@ _body_anim_task: asyncio.Task | None = None
 async def body_animate(seconds: float = 30.0):
     """Body gestures until Nigel starts speaking (or `seconds`, whichever first).
 
-    Fired by ask-bird's thinking path on a cache miss, so the bird comes
-    alive while the LLM chews instead of standing frozen until the first
-    clip plays. (The wake listener no longer calls this — while listening,
-    the cue is the double blink and the bird otherwise holds still.)
+    The "coming alive" fill for the gap before a first clip. Not the right
+    tool for the LLM wait — it hands off at the FIRST clip, which during
+    thinking is the stalling opener; /nigel/body/think covers that case.
+    (The wake listener no longer calls this — while listening, the cue is
+    the double blink and the bird otherwise holds still.)
     Self-terminating: see animate_until_speaking. A new call replaces a
     running one — a fresh wake restarts the clock.
     """
@@ -1003,15 +1004,57 @@ async def body_animate(seconds: float = 30.0):
     return {"animating": True, "seconds": seconds}
 
 
+_body_think_task: asyncio.Task | None = None
+
+
+@app.post("/nigel/body/think")
+async def body_think(seconds: float = 120.0):
+    """Keep the bird moving for a whole LLM wait.
+
+    Fired by ask-bird's thinking path on a cache miss, before the stalling
+    loop dispatches. Unlike /nigel/body/animate this does NOT end at the
+    first clip: it gestures through every gap between stalling fillers and
+    the tail wait for the answer, yielding motor1 whenever playback is
+    actually out of the beak (playback runs its own talking-body loop).
+    ask-bird stops it via /nigel/body/stop once the answer has played;
+    `seconds` bounds it for the case where that call never comes.
+    A new call replaces a running one — a fresh question restarts the clock.
+    """
+    global _body_think_task
+    seconds = max(1.0, min(300.0, seconds))
+    cfg = read_nigel_conf()
+    if not cfg.talk_body:
+        return {"thinking": False, "reason": "talk_body disabled in nigel.conf"}
+
+    if _body_think_task and not _body_think_task.done():
+        _body_think_task.cancel()
+        try:
+            await _body_think_task
+        except asyncio.CancelledError:
+            pass
+
+    async def _run():
+        try:
+            await animate_while_thinking(esp32, cfg, seconds)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("body think failed")
+
+    _body_think_task = asyncio.create_task(_run())
+    return {"thinking": True, "seconds": seconds}
+
+
 @app.post("/nigel/body/stop")
 async def body_stop():
-    """Abort a running body test or wake-time animation."""
-    global _body_test_task, _body_anim_task
-    for task in (_body_test_task, _body_anim_task):
+    """Abort a running body test, wake-time animation, or thinking loop."""
+    global _body_test_task, _body_anim_task, _body_think_task
+    for task in (_body_test_task, _body_anim_task, _body_think_task):
         if task and not task.done():
             task.cancel()
     _body_test_task = None
     _body_anim_task = None
+    _body_think_task = None
     await esp32.send_cmd("motor1:stop:0")
     return {"stopped": True}
 

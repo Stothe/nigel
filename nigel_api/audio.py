@@ -781,6 +781,69 @@ async def animate_until_speaking(esp32, cfg, seconds: float,
             await gestures
 
 
+async def animate_while_thinking(esp32, cfg, seconds: float,
+                                 is_speaking=None, poll: float = 0.2):
+    """Talking-body gestures across the WHOLE thinking window.
+
+    animate_until_speaking hands motor1 off permanently at the first clip —
+    right for the wake-time gap, wrong for the LLM wait: the first stalling
+    opener plays within a couple of seconds, and the bird then dead-stops
+    through every 7-19s gap between fillers and the tail wait for the answer,
+    which reads as Nigel having simply quit.
+
+    This loop instead gestures whenever nothing is out of the beak and goes
+    quiet whenever something is (playback runs its own talking_body_loop on
+    motor1, and two loops on one motor send opposing commands). It ends only
+    at the deadline or on cancellation — ask-bird stops it once the answer
+    has played, so it never fights the resumed idle daemon.
+    """
+    if is_speaking is None:
+        is_speaking = _speech_is_speaking
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + seconds
+    direction = "forward"
+    try:
+        while loop.time() < deadline:
+            if is_speaking():
+                await asyncio.sleep(poll)
+                continue
+            # One gesture cycle, same cadence knobs as talking_body_loop —
+            # but the interval sleep is chunked so speech starting mid-wait
+            # skips the gesture instead of driving over playback's loop.
+            gap_end = min(deadline,
+                          loop.time() + random.uniform(cfg.talk_body_interval_min,
+                                                       cfg.talk_body_interval_max))
+            while loop.time() < gap_end and not is_speaking():
+                await asyncio.sleep(poll)
+            if is_speaking() or loop.time() >= deadline:
+                continue
+            pwm = random.randint(cfg.talk_body_pwm_min, cfg.talk_body_pwm_max)
+            dur = random.uniform(cfg.talk_body_dur_min, cfg.talk_body_dur_max)
+            if random.random() < 0.75:
+                direction = "backward" if direction == "forward" else "forward"
+            try:
+                await esp32.send_cmd(f"motor1:{direction}:{pwm}")
+                await asyncio.sleep(dur)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                # Same rule as talking_body_loop: a dropped command must not
+                # end body motion for the rest of the wait.
+                logger.debug("thinking body gesture failed: %s", exc)
+            finally:
+                with contextlib.suppress(Exception):
+                    await esp32.send_cmd("motor1:stop:0")
+    except asyncio.CancelledError:
+        # Cancelled mid-gesture the inner finally has already stopped motor1;
+        # this repeat is cheap insurance. No stop on the normal deadline exit:
+        # the motor is already stopped by the last gesture's finally, and an
+        # extra stop could land mid-gesture of PLAYBACK's body loop if the
+        # deadline expires while a clip is out.
+        with contextlib.suppress(Exception):
+            await esp32.send_cmd("motor1:stop:0")
+        raise
+
+
 def _plan_in_speech_blinks(states, cfg):
     """Blink offsets for these beak states, or [] when the feature is off."""
     if not cfg.blink_in_speech:

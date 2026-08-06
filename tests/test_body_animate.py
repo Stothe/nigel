@@ -92,6 +92,109 @@ def test_respects_the_time_budget():
     assert esp.cmds[-1] == "motor1:stop:0"
 
 
+def _moves(esp):
+    return [c for c in esp.cmds
+            if c.startswith("motor1:") and not c.startswith("motor1:stop")]
+
+
+def test_thinking_gestures_flow_while_quiet():
+    """With nothing playing, the thinking loop moves the body and ends with
+    the motor stopped."""
+    esp = FakeEsp()
+
+    asyncio.run(audio.animate_while_thinking(
+        esp, FastCfg(), seconds=0.2, is_speaking=lambda: False, poll=0.02))
+
+    assert _moves(esp), "no body movement during the thinking wait"
+    assert esp.cmds[-1] == "motor1:stop:0", "motor left driving after thinking"
+
+
+def test_thinking_survives_speech_and_resumes_after():
+    """The property that distinguishes this from animate_until_speaking: a
+    stalling filler starting must NOT end the loop. It pauses (playback's own
+    body loop owns motor1 then) and picks back up when the clip ends."""
+    esp = FakeEsp()
+    speaking = {"on": False}
+
+    async def run():
+        async def filler():
+            # Clip out of the beak for a stretch mid-wait.
+            await asyncio.sleep(0.06)
+            speaking["on"] = True
+            marker = len(esp.cmds)
+            await asyncio.sleep(0.08)
+            speaking["on"] = False
+            return marker
+
+        _, marker = await asyncio.gather(
+            asyncio.wait_for(
+                audio.animate_while_thinking(
+                    esp, FastCfg(), seconds=0.4,
+                    is_speaking=lambda: speaking["on"], poll=0.01),
+                timeout=2.0),
+            filler(),
+        )
+        return marker
+
+    marker = asyncio.run(run())
+
+    after = [c for c in esp.cmds[marker:]
+             if c.startswith("motor1:") and not c.startswith("motor1:stop")]
+    assert after, "thinking loop never resumed gesturing after the clip ended"
+
+
+def test_thinking_holds_motor1_while_speaking():
+    """While the flag is up the loop must send NO drive commands — playback's
+    talking_body_loop owns motor1 and two writers send opposing commands."""
+    esp = FakeEsp()
+
+    async def run():
+        task = asyncio.create_task(audio.animate_while_thinking(
+            esp, FastCfg(), seconds=10.0, is_speaking=lambda: True, poll=0.01))
+        await asyncio.sleep(0.15)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+    asyncio.run(run())
+    assert not _moves(esp), "thinking loop drove motor1 while a clip was playing"
+
+
+def test_thinking_respects_the_time_budget():
+    """With no stop call ever arriving, the loop still ends on its own."""
+    esp = FakeEsp()
+
+    async def run():
+        await asyncio.wait_for(
+            audio.animate_while_thinking(
+                esp, FastCfg(), seconds=0.1,
+                is_speaking=lambda: False, poll=0.01),
+            timeout=1.0)
+
+    asyncio.run(run())
+    assert esp.cmds[-1] == "motor1:stop:0"
+
+
+def test_thinking_cancel_leaves_motor_stopped():
+    """/nigel/body/stop cancels the task; the bird must not be left driving."""
+    esp = FakeEsp()
+
+    async def run():
+        task = asyncio.create_task(audio.animate_while_thinking(
+            esp, FastCfg(), seconds=10.0, is_speaking=lambda: False, poll=0.01))
+        await asyncio.sleep(0.1)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+    asyncio.run(run())
+    assert esp.cmds[-1] == "motor1:stop:0"
+
+
 def test_body_anim_script_falls_back_to_local_bridge(monkeypatch):
     """bin/nigel_body_anim.py's fallback host must be the local serial bridge.
 

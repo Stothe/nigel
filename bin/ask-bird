@@ -155,10 +155,12 @@ set_mode() {
     local new="$1"
     # Delegate to nigelctl for daemon management
     nigelctl mode "$new" > /dev/null 2>&1
+    # speak_cached, not speak-pi: these are fixed phrases, so after the first
+    # utterance each mode flip plays its pre-render instead of re-synthesizing.
     case "$new" in
-        interactive) speak-pi "Right then. Back in business." ;;
-        idle)        speak-pi "Going quiet. Just watching." ;;
-        silent)      speak-pi "Night night." ;;
+        interactive) speak_cached "Right then. Back in business." ;;
+        idle)        speak_cached "Going quiet. Just watching." ;;
+        silent)      speak_cached "Night night." ;;
     esac
 }
 
@@ -220,11 +222,24 @@ speak_cached() {
             echo "stale cache wav (skipped): $VALUE" >&2
             return 1
         fi
-        # Text — render through nigel-voice (into this invocation's private
-        # WAV via NIGEL_VOICE_OUT) then play. beakplay returns only after the
-        # API has played the clip, so removing the file afterwards is safe.
+        # Text — play the content-addressed pre-render if one exists. This is
+        # the whole point of the render cache: a warm hit costs a file open
+        # instead of a 3s edge-tts round trip plus ffmpeg on the critical path.
+        local CW
+        CW=$(cached_wav_for "$VALUE")
+        if [ -f "$CW" ]; then
+            beakplay "$CW" 2>/dev/null
+            return 0
+        fi
+        # Miss — render through nigel-voice (into this invocation's private
+        # WAV via NIGEL_VOICE_OUT), stash a copy into the render cache so this
+        # text never pays for synthesis again, then play. beakplay returns
+        # only after the API has played the clip, so removing the file
+        # afterwards is safe. In text-only mode the nigel-voice wrapper
+        # no-ops, BIRD_OUT_WAV never appears, and nothing is stashed.
         nigel-voice "$VALUE" 2>/dev/null
         if [ -f "$BIRD_OUT_WAV" ]; then
+            stash_cached_wav "$BIRD_OUT_WAV" "$VALUE"
             beakplay "$BIRD_OUT_WAV" 2>/dev/null
             rm -f "$BIRD_OUT_WAV"
         fi
@@ -244,7 +259,10 @@ speak_pool_entry() {
         echo "stale pool wav (skipped): $VALUE" >&2
         return 1
     else
-        speak-pi "$VALUE" 2>/dev/null
+        # Text entry — same render cache as speak_cached (speak-pi used to
+        # synthesize here on every play; the ~18 question-keyed text entries
+        # in recommend_cache.json paid the full TTS latency each time).
+        speak_cached "$VALUE"
     fi
     return 0
 }

@@ -1,0 +1,14 @@
+[Unit]
+Description=Periodic Nigel TTS render cache sweep
+
+[Timer]
+# Soon after boot so the caches are warm before the first question of the
+# day; then every 30 minutes to pick up entries added by pool refreshers.
+# Misses in between self-heal anyway (speak_cached stashes what it renders),
+# so a tighter cadence would only burn edge-tts calls.
+OnBootSec=2min
+OnUnitActiveSec=30min
+RandomizedDelaySec=2min
+
+[Install]
+WantedBy=timers.target

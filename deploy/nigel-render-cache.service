@@ -1,0 +1,19 @@
+[Unit]
+Description=Nigel TTS render cache sweep (pre-render cache text to WAV)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# No User=/Group= here: this is a *user* unit (systemctl --user) and already
+# runs as steve (see nigel-wake.service for the 216/GROUP history).
+# The renderer itself is stdlib-only, but it subprocesses nigel-voice, whose
+# `python3 -m edge_tts` must resolve to the hermes venv — hence the venv
+# leading PATH, mirroring the export at the top of ask-bird.
+ExecStart=/usr/bin/python3 /home/steve/.local/bin/render_cache_wavs.py
+WorkingDirectory=/home/steve
+Environment=PATH=/home/steve/.hermes-venv/bin:/home/steve/.local/bin:/usr/local/bin:/usr/bin:/bin
+# Envelope warm imports nigel_api.audio from the deployed repo checkout.
+Environment=NIGEL_REPO=/home/steve/nigel-ask-bird
+StandardOutput=journal
+StandardError=journal

@@ -1,7 +1,42 @@
 # shellcheck shell=bash
 # pool.sh — Reusable pool cache library for Nigel
-# Provides: pool_get, pool_refresh_bg
+# Provides: pool_get, pool_refresh_bg, cached_wav_for, stash_cached_wav
 # Source this from ask-bird: source /home/steve/.local/bin/pool.sh
+
+# --- Content-addressed TTS render cache ---
+# Cache entries store TEXT as the source of truth; the audio for a given text
+# lives at a path derived from sha256(text), so an edited entry automatically
+# points at a new (missing) wav and re-renders, while unchanged text keeps its
+# pre-rendered audio forever. render_cache_wavs.py pre-populates these same
+# paths in the background; the speak path below only renders on a miss.
+CACHED_TTS_DIR="${CACHED_TTS_DIR:-$HOME/.nigel_cache/tts_cache}"
+
+# Print the render-cache wav path for a piece of answer text.
+# Hash contract shared with render_cache_wavs.py: first 16 hex chars of
+# sha256 over the exact utf-8 text — no trimming or normalization, or the
+# pre-renderer and the speak path would disagree on the filename.
+cached_wav_for() {
+    local HASH
+    HASH=$(printf '%s' "$1" | sha256sum | cut -c1-16)
+    echo "$CACHED_TTS_DIR/tts_${HASH}.wav"
+}
+
+# Copy a freshly rendered wav into the render cache (miss self-healing).
+# Usage: stash_cached_wav <rendered_wav> <text>
+# Copy+rename, not mv: the source is the invocation's private answer wav in
+# /tmp, which the caller still needs to play and its EXIT trap will remove.
+# The rename makes the cached file appear atomically — a concurrent reader
+# sees a whole wav or none.
+stash_cached_wav() {
+    local SRC="$1" TEXT="$2"
+    local DEST
+    DEST=$(cached_wav_for "$TEXT")
+    mkdir -p "$CACHED_TTS_DIR" 2>/dev/null
+    cp "$SRC" "$DEST.partial.$$" 2>/dev/null || return 1
+    mv -f "$DEST.partial.$$" "$DEST" 2>/dev/null || return 1
+    printf '%s' "$TEXT" > "${DEST%.wav}.txt" 2>/dev/null
+    return 0
+}
 
 # Read a random entry from a named pool in recommend_cache.json
 # Usage: pool_get <pool_name> [RECOMMEND_CACHE_PATH]

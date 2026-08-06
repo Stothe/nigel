@@ -2,6 +2,26 @@
 
 > Dates below are UTC.
 
+## 2026-08-06 — Body keeps moving through the whole LLM wait
+
+The stalling routine hid the LLM's latency with banter, but the body only
+moved while a clip was actually out of the beak: `talking_body_loop` runs
+during playback only, `ask-bird`'s `body_anim` fallback no-ops when the API
+is up, and `/nigel/body/animate` — built for exactly this and never called —
+hands off at the *first* clip, i.e. the stalling opener. Net effect: Nigel
+dead-stopped through every 7–19s gap between fillers and the tail wait for
+the answer, which read as him having simply quit.
+
+New `animate_while_thinking()` (`nigel_api/audio.py`) gestures across the
+whole thinking window and pauses whenever playback's own body loop owns
+motor1, exposed as `POST /nigel/body/think` (300s cap, replace-on-recall,
+reaped by `/nigel/body/stop`). `ask-bird` starts it before dispatching the
+LLM and stops it after the answer plays; the wake worker's existing
+`finally` → `/nigel/body/stop` doubles as the backstop for an `ask-bird`
+that dies mid-wait. Cadence rides the same `talk_body_*` knobs as talking.
+
+---
+
 ## 2026-08-03 — Per-call beak threshold_pct override (infra, unused)
 
 `/nigel/audio/play` and `beakplay` now accept an optional `threshold_pct` that

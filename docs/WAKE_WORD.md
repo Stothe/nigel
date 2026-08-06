@@ -165,11 +165,17 @@ silently discarded.
 
 ## Body animation during the dead air
 
-`start_body_animation()` fires `/nigel/body/animate` on its own thread the
-instant the wake word lands, so Nigel isn't standing statue-still through
-the chirp, capture, and dispatch window. The API-side animation stops itself
-the moment real playback starts (`animate_until_speaking` in
-`nigel_api/audio.py` hands motor1 back to `talking_body_loop`).
+While *listening*, the bird deliberately holds still — the capture cue is
+the silent double blink (`start_listening_cue()` → `/nigel/listen/start`),
+not body motion. Movement during the *thinking* wait is `ask-bird`'s job:
+on a cache miss it fires `/nigel/body/think`, whose loop gestures through
+the whole LLM wait (including the gaps between stalling fillers) and yields
+motor1 whenever a clip is actually playing.
+
+`stop_body_animation()` (→ `/nigel/body/stop`) survives as the worker's
+`finally` backstop: it reaps any body task still running when `ask-bird`
+exits — including an orphaned thinking loop if `ask-bird` died mid-wait —
+so an errored dispatch can't leave the bird running out a 120s clock.
 
 ## Debugging: `NIGEL_WAKE_TAP`
 

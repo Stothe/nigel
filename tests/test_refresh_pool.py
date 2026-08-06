@@ -71,6 +71,81 @@ class TestPruneStaleWavEntries:
         assert self.mod.prune_stale_wav_entries(cache) == 0
         assert cache == {"_meta": "some scalar", "weird": 42}
 
+    def test_dropped_entry_orphan_sidecar_is_deleted(self, tmp_path):
+        """A stale entry's WAV is gone but its envelope sidecar may linger;
+        dropping the entry must delete the sidecar too — the timestamped
+        filename is never reused, so nothing else would ever clean it up."""
+        gone = tmp_path / "greeting_gone.wav"
+        orphan_sidecar = tmp_path / "greeting_gone.wav.env.json"
+        orphan_sidecar.write_text("{}")
+        good = tmp_path / "greeting_1.wav"
+        good.write_bytes(b"RIFF")
+        live_sidecar = tmp_path / "greeting_1.wav.env.json"
+        live_sidecar.write_text("{}")
+        cache = {"greeting": [str(good), str(gone)]}
+
+        dropped = self.mod.prune_stale_wav_entries(cache)
+
+        assert dropped == 1
+        assert not orphan_sidecar.exists()
+        assert live_sidecar.exists(), "live entry's sidecar must survive"
+
+    def test_shitlist_dropped_entry_sidecar_is_deleted(self, tmp_path):
+        gone = tmp_path / "insult_gone.wav"
+        orphan_sidecar = tmp_path / "insult_gone.wav.env.json"
+        orphan_sidecar.write_text("{}")
+        cache = {"_shitlist": {"mai tai": [str(gone)]}}
+
+        assert self.mod.prune_stale_wav_entries(cache) == 1
+        assert not orphan_sidecar.exists()
+
+
+class TestCleanupStaleWavSidecar:
+    """_cleanup_stale_wav (used-entry eviction and max_size cap overflow)
+    must delete the beak-envelope sidecar alongside the WAV."""
+
+    def setup_method(self):
+        self.mod = _load_module()
+
+    def test_wav_and_sidecar_both_deleted(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(self.mod, "WAV_CACHE_DIR", str(tmp_path))
+        wav = tmp_path / "banter_123.wav"
+        wav.write_bytes(b"RIFF")
+        sidecar = tmp_path / "banter_123.wav.env.json"
+        sidecar.write_text("{}")
+
+        self.mod._cleanup_stale_wav(str(wav))
+
+        assert not wav.exists()
+        assert not sidecar.exists()
+
+    def test_sidecar_deleted_even_when_wav_already_gone(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(self.mod, "WAV_CACHE_DIR", str(tmp_path))
+        sidecar = tmp_path / "banter_456.wav.env.json"
+        sidecar.write_text("{}")
+
+        self.mod._cleanup_stale_wav(str(tmp_path / "banter_456.wav"))
+
+        assert not sidecar.exists()
+
+    def test_text_entry_is_untouched(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(self.mod, "WAV_CACHE_DIR", str(tmp_path))
+        # Must not raise or delete anything for non-path entries.
+        self.mod._cleanup_stale_wav("plain text entry")
+        self.mod._cleanup_stale_wav(None)
+
+    def test_paths_outside_wav_cache_dir_are_untouched(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(self.mod, "WAV_CACHE_DIR", str(tmp_path / "wav_cache"))
+        outside = tmp_path / "elsewhere.wav"
+        outside.write_bytes(b"RIFF")
+        outside_sidecar = tmp_path / "elsewhere.wav.env.json"
+        outside_sidecar.write_text("{}")
+
+        self.mod._cleanup_stale_wav(str(outside))
+
+        assert outside.exists()
+        assert outside_sidecar.exists()
+
 
 class TestMainPrunesEvenWithoutRefresh:
     """main() must persist prune results even when refresh_pool early-returns

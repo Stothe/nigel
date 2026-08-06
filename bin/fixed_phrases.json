@@ -1,0 +1,8 @@
+{
+  "_comment": "Fixed phrases bin/ask-bird speaks via speak_cached outside any cache index (set_mode mode flips). render_cache_wavs.py treats these as live so the prune sweep never deletes their stashed WAVs. Keep in sync with bin/ask-bird — tests/test_render_cache_wavs.py pins the sync.",
+  "phrases": [
+    "Right then. Back in business.",
+    "Going quiet. Just watching.",
+    "Night night."
+  ]
+}

@@ -472,6 +472,73 @@ class TestBodyAnimate:
         client.post("/nigel/body/stop")
 
 
+class TestBodyThink:
+    """The thinking-phase loop: ask-bird fires this on a cache miss so the
+    bird keeps moving through the whole LLM wait instead of dead-stopping
+    between stalling fillers."""
+
+    def test_disabled_when_talk_body_off(self, wired):
+        class Cfg:
+            talk_body = False
+
+        wired["monkeypatch"].setattr(main_module, "read_nigel_conf", lambda: Cfg())
+        client = TestClient(main_module.app)
+
+        resp = client.post("/nigel/body/think")
+
+        assert resp.status_code == 200
+        assert resp.json()["thinking"] is False
+
+    def test_starts_runner_with_clamped_seconds(self, wired):
+        class Cfg:
+            talk_body = True
+
+        runs = []
+
+        async def fake_think(esp32, cfg, seconds):
+            runs.append(seconds)
+
+        wired["monkeypatch"].setattr(main_module, "read_nigel_conf", lambda: Cfg())
+        wired["monkeypatch"].setattr(
+            main_module, "animate_while_thinking", fake_think)
+        client = TestClient(main_module.app)
+
+        resp = client.post("/nigel/body/think?seconds=9999")
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["thinking"] is True
+        assert body["seconds"] == 300.0
+
+        client.post("/nigel/body/stop")
+
+    def test_body_stop_reaps_think_task(self, wired):
+        """ask-bird's answer path relies on /nigel/body/stop ending the
+        thinking loop — otherwise it resumes gesturing after the answer and
+        fights the idle daemon."""
+        class Cfg:
+            talk_body = True
+
+        started = []
+
+        async def fake_think(esp32, cfg, seconds):
+            started.append(seconds)
+            await asyncio.sleep(30)
+
+        wired["monkeypatch"].setattr(main_module, "read_nigel_conf", lambda: Cfg())
+        wired["monkeypatch"].setattr(
+            main_module, "animate_while_thinking", fake_think)
+        client = TestClient(main_module.app)
+
+        client.post("/nigel/body/think?seconds=60")
+        assert started == [60.0]
+
+        resp = client.post("/nigel/body/stop")
+        assert resp.status_code == 200
+        task = main_module._body_think_task
+        assert task is None
+
+
 def test_speech_state_reflects_flag():
     """GET /nigel/speech/state mirrors speech_state.is_speaking()."""
     import asyncio

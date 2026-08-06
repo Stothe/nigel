@@ -6,7 +6,8 @@ File-locked to prevent concurrent write races.
 
 Pools with "output_format": "wav" in pool_config.json will have entries
 pre-rendered to WAV via nigel-voice (edge-tts + shrill chain). The pool
-stores WAV file paths instead of raw text. Stalling pools stay text-only.
+stores WAV file paths instead of raw text. Stalling banter no longer lives
+here — it moved to curated bits in stalling_bits.json (see stalling_bits.py).
 """
 
 import fcntl

@@ -1,0 +1,131 @@
+{
+  "_comment": "Coherent stalling bits. Each bit is a micro-story: setup, escalating fillers (played IN ORDER), and a closer that plays when the answer arrives. Category openers acknowledge the question before the bit starts. All lines are pre-rendered by render_cache_wavs.py; edit here, then re-render on deploy. Nothing enters this file unreviewed.",
+  "bits_version": 1,
+  "category_keywords": {
+    "rum": ["rum", "daiquiri", "mai tai", "mojito", "dark and stormy", "painkiller", "hurricane", "rum runner"],
+    "gin": ["gin", "negroni", "martini", "gimlet", "tom collins", "aviation"],
+    "whiskey": ["whiskey", "whisky", "bourbon", "scotch", "rye", "old fashioned", "manhattan", "sazerac"],
+    "tequila": ["tequila", "mezcal", "margarita", "paloma"],
+    "vodka": ["vodka", "moscow mule", "bloody mary", "cosmopolitan", "white russian"],
+    "tropical": ["tiki", "zombie", "scorpion", "pina colada", "blue hawaii", "fog cutter", "navy grog", "jungle bird", "singapore sling"],
+    "food": ["eat", "food", "snack", "burger", "pizza", "taco", "hungry", "dinner", "lunch"]
+  },
+  "category_openers": {
+    "rum": [
+      "Ahh, rum — now you're in my wheelhouse. Hold on...",
+      "A rum question! Me favorite kind. One moment..."
+    ],
+    "gin": [
+      "Gin, eh? Bit fancy for a tiki bar, but I know a thing or two. Hang on...",
+      "Ah, the juniper juice. Give me a tick..."
+    ],
+    "whiskey": [
+      "Whiskey? In MY bar? ...Fine. Give me a second.",
+      "A whiskey question. Bold move in a tiki bar. Let me think..."
+    ],
+    "tequila": [
+      "Tequila — the agave spirits demand respect. One tick...",
+      "Ah, tequila. This calls for careful thought..."
+    ],
+    "vodka": [
+      "Vodka. Riveting. Let me see what I can do...",
+      "A vodka question. I'll try to stay awake. Thinking..."
+    ],
+    "tropical": [
+      "A tropical classic! Let me get this exactly right...",
+      "Now THAT'S a proper tiki question. Hold on..."
+    ],
+    "food": [
+      "Food? I'm a bartender, not a chef — but let me think...",
+      "A food question. For a bird who eats crackers, I'll do my best..."
+    ],
+    "general": [
+      "Ooh, a good one — give me a tick...",
+      "Hmm. Let me sit on my perch and think about that...",
+      "Interesting. Very interesting. One moment..."
+    ]
+  },
+  "bits": {
+    "tiki_elders": {
+      "setup": "Let me consult the tiki elders on this one...",
+      "fillers": [
+        "Hmm. The elders are arguing.",
+        "Now they want a sacrifice before they'll answer. Typical.",
+        "I've offered them the good rum. Negotiations continue..."
+      ],
+      "closer": "The elders have SPOKEN!"
+    },
+    "jungle_drums": {
+      "setup": "Hold on — I'll send this out on the jungle drums...",
+      "fillers": [
+        "The reply's coming in a bit garbled...",
+        "That's the wrong island answering. Ignore them.",
+        "Re-sending. This time with feeling."
+      ],
+      "closer": "Message received!"
+    },
+    "recipe_scrolls": {
+      "setup": "Let me check the ancient recipe scrolls...",
+      "fillers": [
+        "This scroll's got rum stains all over it.",
+        "Squinting through the stains... nearly there.",
+        "Who spills rum on a SACRED TEXT? Honestly."
+      ],
+      "closer": "Found it — right under the stain!"
+    },
+    "coconut_counsel": {
+      "setup": "Give me a moment to confer with the coconut...",
+      "fillers": [
+        "The coconut's being cagey.",
+        "It says it knows, but it won't talk.",
+        "Right. I'm shaking it until the wisdom falls out."
+      ],
+      "closer": "The coconut cracked!"
+    },
+    "back_room": {
+      "setup": "One second — the answer's in the back room somewhere...",
+      "fillers": [
+        "Lot of boxes back here.",
+        "Found an inventory list from 1974. Not helpful.",
+        "Ah — behind the swizzle sticks. Should've looked there first."
+      ],
+      "closer": "Back! And I found it."
+    },
+    "island_spirits": {
+      "setup": "Quiet please — I'm channeling the island spirits...",
+      "fillers": [
+        "Picked up the wrong spirit. Sounds like an accountant.",
+        "The line to the islands is crackly tonight...",
+        "Ah, there we go — a spirit who actually knows drinks."
+      ],
+      "closer": "The spirits have delivered!"
+    },
+    "memory_shack": {
+      "setup": "It's in my memory palace somewhere. Hold on...",
+      "fillers": [
+        "Full disclosure: it's more of a memory shack.",
+        "Checking under the floorboards...",
+        "There's a door here I've never opened. Promising."
+      ],
+      "closer": "There it is!"
+    },
+    "old_ledger": {
+      "setup": "Let me check the old bar ledger...",
+      "fillers": [
+        "This handwriting is dreadful. Drunk, probably.",
+        "Page's stuck together. Don't ask with what.",
+        "Deciphering... it's either a recipe or a confession."
+      ],
+      "closer": "Deciphered!"
+    },
+    "volcano_oracle": {
+      "setup": "Big question. I'm taking this one to the volcano...",
+      "fillers": [
+        "The volcano is rumbling. That's either an answer or indigestion.",
+        "Tossing in a pineapple as tribute...",
+        "The smoke is forming letters. Slowly. Very slowly."
+      ],
+      "closer": "The volcano has spoken!"
+    }
+  }
+}

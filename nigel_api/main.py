@@ -971,11 +971,12 @@ _body_anim_task: asyncio.Task | None = None
 async def body_animate(seconds: float = 30.0):
     """Body gestures until Nigel starts speaking (or `seconds`, whichever first).
 
-    Fired by the wake listener the moment the wake word lands, so the bird
-    comes alive while the question is still being captured and dispatched
-    instead of standing frozen until the first clip plays. Self-terminating:
-    see animate_until_speaking. A new call replaces a running one — a fresh
-    wake restarts the clock.
+    Fired by ask-bird's thinking path on a cache miss, so the bird comes
+    alive while the LLM chews instead of standing frozen until the first
+    clip plays. (The wake listener no longer calls this — while listening,
+    the cue is the double blink and the bird otherwise holds still.)
+    Self-terminating: see animate_until_speaking. A new call replaces a
+    running one — a fresh wake restarts the clock.
     """
     global _body_anim_task
     seconds = max(1.0, min(120.0, seconds))

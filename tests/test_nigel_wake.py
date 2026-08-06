@@ -423,6 +423,21 @@ class TestDetectionLoop:
         assert tap.exists()
         assert tap.stat().st_size <= wake.DETECT_FRAME_BYTES
 
+    def test_bad_tap_cap_env_never_kills_listening(self, wake, monkeypatch,
+                                                   tmp_path):
+        """A malformed NIGEL_WAKE_TAP_MAX_MB (blank, whitespace from a
+        systemd drop-in) must not crash the loop — tap on or off."""
+        for tap_on in (False, True):
+            if tap_on:
+                monkeypatch.setenv("NIGEL_WAKE_TAP", str(tmp_path / "t.raw"))
+            else:
+                monkeypatch.delenv("NIGEL_WAKE_TAP", raising=False)
+            monkeypatch.setenv("NIGEL_WAKE_TAP_MAX_MB", " ")
+            stream = self._stream(wake, [b"\x00" * wake.DETECT_FRAME_BYTES])
+            wake.detection_loop(stream, FakeDetector(), FakeGate(),
+                                lambda: None,
+                                running=lambda: bool(stream.data))
+
     def test_short_reads_accumulate_to_frames(self, wake):
         half = wake.DETECT_FRAME_BYTES // 2
         stream = self._stream(wake, [b"\x00" * half, b"\x00" * half])
@@ -1359,6 +1374,17 @@ class TestKeytermParams:
         index.write_text("{not json")
         params = wake._keyterm_params(index_path=str(index))
         assert "&keyterm=Don%20the%20Beachcomber" in params
+
+    def test_valid_but_wrong_shaped_json_is_ignored(self, wake, tmp_path):
+        """A scalar must not TypeError out of the fail-open, and a bare
+        string must not inject per-character garbage keyterms."""
+        index = tmp_path / "cache_index.json"
+        for wrong in ('null', '42', 'true', '"mai tai zombie painkiller"'):
+            index.write_text(wrong)
+            params = wake._keyterm_params(index_path=str(index))
+            assert "&keyterm=Don%20the%20Beachcomber" in params
+            assert "&keyterm=m&" not in params
+            assert "&keyterm=a&" not in params
 
     def test_caps_at_deepgram_limit(self, wake, tmp_path):
         index = tmp_path / "cache_index.json"

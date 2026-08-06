@@ -217,6 +217,35 @@
   .full-width { grid-column: 1 / -1; }
   .refresh-text { color: var(--text-muted); font-size: 0.7rem; float: right; cursor: pointer; }
   .refresh-text:hover { color: var(--text); }
+
+  .spell-textarea {
+    width: 100%;
+    min-height: 90px;
+    resize: vertical;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 10px;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 0.85rem;
+    margin-bottom: 8px;
+  }
+  .spell-textarea:focus { outline: none; border-color: var(--accent); }
+  .spell-progress {
+    display: none;
+    height: 6px;
+    background: var(--border);
+    border-radius: 3px;
+    overflow: hidden;
+    margin: 8px 0;
+  }
+  .spell-progress-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--accent);
+    transition: width 0.2s;
+  }
 @media (max-width: 640px) {
     body { padding: 12px; }
     h1 { font-size: 1.1rem; }
@@ -346,6 +375,23 @@
       <button id="ask-btn" onclick="askNigel()">Ask</button>
     </div>
     <div class="response-box" id="response-box"></div>
+  </div>
+
+  <!-- Speak n Spell -->
+  <div class="card full-width">
+    <h2>Speak n Spell</h2>
+    <div style="margin-bottom:6px;font-size:0.7rem;color:var(--text-muted);">
+      Type or paste text for Nigel to say verbatim — no LLM, no lookup.
+    </div>
+    <textarea id="spell-input" class="spell-textarea" placeholder="Ladies and gentlemen..."></textarea>
+    <div class="spell-progress" id="spell-progress">
+      <div class="spell-progress-fill" id="spell-progress-fill"></div>
+    </div>
+    <div style="display:flex;gap:8px;">
+      <button class="btn" id="spell-btn" onclick="spellButtonClick()">Prepare</button>
+      <button class="btn" onclick="spellStop()" style="background:var(--surface);border:1px solid var(--border);color:var(--text-muted);">■ Stop</button>
+    </div>
+    <div id="spell-status" style="margin-top:8px;font-size:0.72rem;color:var(--text-muted);"></div>
   </div>
 
   <!-- Motor -->
@@ -961,6 +1007,116 @@ async function askNigel() {
   } finally {
     btn.disabled = false;
     askInput.focus();
+  }
+}
+
+// ── Speak n Spell ──
+// Two-phase: Prepare renders every sentence to its own WAV in the
+// background (polled here for a progress bar), Play speaks the rendered
+// chunks back to back. See docs/superpowers/specs/2026-08-05-speak-n-spell-design.md.
+
+let _spellPollTimer = null;
+let _spellState = 'idle'; // 'idle' | 'synthesizing' | 'ready'
+
+function _spellSetButton(label, disabled) {
+  const btn = document.getElementById('spell-btn');
+  btn.textContent = label;
+  btn.disabled = disabled;
+}
+
+function spellButtonClick() {
+  if (_spellState === 'ready') {
+    spellPlay();
+  } else {
+    spellPrepare();
+  }
+}
+
+async function spellPrepare() {
+  const text = document.getElementById('spell-input').value;
+  if (!text.trim()) return;
+
+  const statusEl = document.getElementById('spell-status');
+  const progress = document.getElementById('spell-progress');
+  const fill = document.getElementById('spell-progress-fill');
+
+  if (_spellPollTimer) { clearInterval(_spellPollTimer); _spellPollTimer = null; }
+
+  _spellState = 'synthesizing';
+  _spellSetButton('Preparing…', true);
+  statusEl.textContent = '';
+  progress.style.display = 'block';
+  fill.style.width = '0%';
+
+  try {
+    await api('POST', '/nigel/speak/prepare', { text });
+  } catch (e) {
+    _spellState = 'idle';
+    _spellSetButton('Prepare', false);
+    progress.style.display = 'none';
+    statusEl.textContent = 'Error: ' + e.message;
+    return;
+  }
+
+  _spellPollTimer = setInterval(spellPollStatus, 400);
+}
+
+async function spellPollStatus() {
+  const fill = document.getElementById('spell-progress-fill');
+  const progress = document.getElementById('spell-progress');
+  const statusEl = document.getElementById('spell-status');
+
+  let s;
+  try {
+    s = await api('GET', '/nigel/speak/status');
+  } catch (e) {
+    return; // transient — try again next tick rather than tearing down the poll
+  }
+
+  if (s.total > 0) {
+    fill.style.width = Math.round((s.done / s.total) * 100) + '%';
+  }
+
+  if (s.state === 'ready') {
+    clearInterval(_spellPollTimer);
+    _spellPollTimer = null;
+    _spellState = 'ready';
+    _spellSetButton('▶ Play', false);
+    progress.style.display = 'none';
+    statusEl.textContent = `Ready — ${s.total} chunk${s.total === 1 ? '' : 's'}`;
+  } else if (s.state === 'error') {
+    clearInterval(_spellPollTimer);
+    _spellPollTimer = null;
+    _spellState = 'idle';
+    _spellSetButton('Prepare', false);
+    progress.style.display = 'none';
+    statusEl.textContent = 'Error: ' + s.error;
+  }
+}
+
+async function spellPlay() {
+  const statusEl = document.getElementById('spell-status');
+  _spellSetButton('Playing…', true);
+  try {
+    const r = await api('POST', '/nigel/speak/play');
+    if (r.ok) {
+      statusEl.textContent = 'Done — ' + (r.duration_ms / 1000).toFixed(1) + 's';
+    } else {
+      statusEl.textContent = 'Error: ' + r.error;
+    }
+  } catch (e) {
+    statusEl.textContent = 'Error: ' + e.message;
+  } finally {
+    _spellState = 'idle';
+    _spellSetButton('Prepare', false);
+  }
+}
+
+async function spellStop() {
+  try {
+    await api('POST', '/nigel/audio/stop');
+  } catch (e) {
+    document.getElementById('spell-status').textContent = 'Stop error: ' + e.message;
   }
 }
 

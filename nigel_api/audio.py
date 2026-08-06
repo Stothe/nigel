@@ -569,6 +569,14 @@ def _get_playback_lock() -> asyncio.Lock:
 _playback_generation = 0
 
 
+def playback_generation() -> int:
+    """Current stop-generation counter. Callers that run their own multi-clip
+    playback loop (e.g. ask.speak_play) poll this between clips to notice a
+    /nigel/audio/stop that landed mid-sequence — play_wav() itself only drops
+    the ONE clip that was interrupted or queued, not the ones behind it."""
+    return _playback_generation
+
+
 async def stop_playback(esp32) -> bool:
     """Interrupt any in-flight playback: kill the player, shut the beak.
 

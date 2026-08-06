@@ -39,7 +39,7 @@ from .audio import (play_wav, stop_playback, talking_body_loop, drain_pending,
                     animate_until_speaking, wav_duration)
 from .routines import _weather_routine
 from .daemon_manager import DaemonManager
-from .ask import ask_pipeline
+from .ask import ask_pipeline, speak_prepare, speak_synthesize_job, speak_status, speak_play
 from . import home_assistant, speech_state
 
 logger = logging.getLogger(__name__)
@@ -220,6 +220,10 @@ async def shutdown():
 
 class AskRequest(BaseModel):
     question: str
+
+
+class SpeakRequest(BaseModel):
+    text: str
 
 
 class EyeBlinkRequest(BaseModel):
@@ -569,6 +573,55 @@ async def ask_with_alexa_tts(req: AskRequest):
             "model": nigel_result["model"],
             "error": nigel_result.get("error"),
         }
+    finally:
+        try:
+            await daemon_mgr.resume_idle()
+        except Exception:
+            logger.exception("Failed to resume idle daemon")
+
+
+# ── Speak n Spell ──
+
+
+@app.post("/nigel/speak/prepare")
+async def speak_prepare_endpoint(req: SpeakRequest):
+    """Start rendering *text* to speech verbatim, no LLM involved.
+
+    Returns immediately with the chunk count; synthesis runs detached in the
+    background and is polled via /nigel/speak/status. Starting a new prepare
+    call discards any previously prepared-but-unplayed audio (see
+    speak_prepare()'s docstring).
+    """
+    text = req.text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Text must not be empty")
+
+    await mode_mgr.touch()
+
+    total, job = speak_prepare(text)
+    _fire_and_forget(speak_synthesize_job(job), name="speak-synthesize")
+    return {"total": total}
+
+
+@app.get("/nigel/speak/status")
+async def speak_status_endpoint():
+    """Poll target for the prepare progress bar."""
+    return speak_status()
+
+
+@app.post("/nigel/speak/play")
+async def speak_play_endpoint():
+    """Play the prepared speak-n-spell audio. Requires a prior successful
+    /nigel/speak/prepare — 409s if nothing is ready yet.
+    """
+    if speak_status()["state"] != "ready":
+        raise HTTPException(status_code=409, detail="Nothing ready to play — prepare first")
+
+    await mode_mgr.touch()
+
+    await daemon_mgr.pause_idle()
+    try:
+        return await speak_play(esp32)
     finally:
         try:
             await daemon_mgr.resume_idle()

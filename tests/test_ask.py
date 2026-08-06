@@ -281,6 +281,416 @@ class TestFetchRemoteText:
         assert "NIGEL_ASK_TEXT_ONLY=1" in remote_cmd
 
 
+class TestSynthesize:
+    """_synthesize() is _synthesize_and_play() with the play_wav() call and
+    the finally-block cleanup removed — it's the piece Speak n Spell reuses
+    to render chunks ahead of playback (see speak_synthesize_job())."""
+
+    def test_returns_not_found_error_without_subprocess_call(self, monkeypatch):
+        monkeypatch.setattr(ask, "_NIGEL_VOICE", None)
+        called = {"exec": False}
+
+        async def fake_exec(*args, **kwargs):
+            called["exec"] = True
+            return FakeProc()
+        monkeypatch.setattr(ask.asyncio, "create_subprocess_exec", fake_exec)
+
+        wav_path, error = asyncio.run(ask._synthesize("some text"))
+
+        assert wav_path is None
+        assert error == "nigel-voice not found on this machine"
+        assert called["exec"] is False
+
+    def test_renders_to_a_private_path_and_returns_it(self, monkeypatch):
+        monkeypatch.setattr(ask, "_NIGEL_VOICE", "/fake/path/nigel-voice")
+
+        exec_env = {}
+
+        async def fake_exec(*args, **kwargs):
+            exec_env.update(kwargs.get("env") or {})
+            return FakeProc(returncode=0)
+        monkeypatch.setattr(ask.asyncio, "create_subprocess_exec", fake_exec)
+        monkeypatch.setattr(ask.os.path, "exists", lambda path: True)
+
+        wav_path, error = asyncio.run(ask._synthesize("a mai tai has rum"))
+
+        assert error is None
+        rendered = exec_env["NIGEL_VOICE_OUT"]
+        assert rendered != ask.SYNTH_WAV, \
+            "must not render to the shared default path"
+        assert wav_path == rendered
+
+    def test_nonzero_returncode_is_an_error(self, monkeypatch):
+        monkeypatch.setattr(ask, "_NIGEL_VOICE", "/fake/path/nigel-voice")
+
+        async def fake_exec(*args, **kwargs):
+            return FakeProc(returncode=1, stderr=b"synth blew up")
+        monkeypatch.setattr(ask.asyncio, "create_subprocess_exec", fake_exec)
+        monkeypatch.setattr(ask.os.path, "exists", lambda path: False)
+
+        wav_path, error = asyncio.run(ask._synthesize("text"))
+
+        assert wav_path is None
+        assert "synth blew up" in error
+
+
+class TestSplitSpeechChunks:
+    def test_splits_on_sentence_boundaries(self):
+        chunks = ask._split_speech_chunks("Hi there. How are you? Fine!")
+        assert chunks == ["Hi there.", "How are you?", "Fine!"]
+
+    def test_no_terminal_punctuation_is_one_chunk(self):
+        assert ask._split_speech_chunks("a mai tai has rum") == ["a mai tai has rum"]
+
+    def test_empty_and_whitespace_only_is_no_chunks(self):
+        assert ask._split_speech_chunks("") == []
+        assert ask._split_speech_chunks("   \n  ") == []
+
+    def test_collapses_extra_whitespace_between_sentences(self):
+        chunks = ask._split_speech_chunks("First.   \n  Second.")
+        assert chunks == ["First.", "Second."]
+
+
+class TestSpeakPrepareAndSynthesize:
+    def setup_method(self):
+        # Every test starts from a clean idle job, regardless of test order.
+        ask._speak_job = {"state": "idle", "done": 0, "total": 0,
+                          "chunks": [], "error": None}
+
+    def test_prepare_returns_chunk_count_and_job_and_sets_synthesizing(self):
+        total, job = ask.speak_prepare("Hi there. How are you?")
+        assert total == 2
+        assert job is ask._speak_job
+        status = ask.speak_status()
+        assert status == {"state": "synthesizing", "done": 0, "total": 2, "error": None}
+
+    def test_synthesize_job_renders_each_chunk_in_order_then_ready(self, monkeypatch):
+        rendered = []
+        async def fake_synth(text):
+            rendered.append(text)
+            return f"/tmp/fake_{len(rendered)}.wav", None
+        monkeypatch.setattr(ask, "_synthesize", fake_synth)
+
+        _, job = ask.speak_prepare("First. Second. Third.")
+        asyncio.run(ask.speak_synthesize_job(job))
+
+        assert rendered == ["First.", "Second.", "Third."]
+        status = ask.speak_status()
+        assert status == {"state": "ready", "done": 3, "total": 3, "error": None}
+
+    def test_synthesize_job_stops_and_records_error_on_chunk_failure(self, monkeypatch):
+        calls = []
+        async def fake_synth(text):
+            calls.append(text)
+            if text == "Second.":
+                return None, "nigel-voice failed: boom"
+            return f"/tmp/fake_{len(calls)}.wav", None
+        monkeypatch.setattr(ask, "_synthesize", fake_synth)
+
+        _, job = ask.speak_prepare("First. Second. Third.")
+        asyncio.run(ask.speak_synthesize_job(job))
+
+        assert calls == ["First.", "Second."], \
+            "must not attempt Third. after Second. fails"
+        status = ask.speak_status()
+        assert status == {"state": "error", "done": 1, "total": 3,
+                          "error": "nigel-voice failed: boom"}
+
+    def test_second_prepare_while_first_still_synthesizing_is_not_corrupted(self, monkeypatch):
+        """Regression guard for the supersede race: speak_prepare()
+        reassigns the _speak_job global to a brand-new dict rather than
+        mutating the old one, so a stale in-flight task's writes must land
+        on the orphaned old dict, not on the new job's status."""
+        gate = asyncio.Event()
+        async def fake_synth(text):
+            if text == "Slow first chunk.":
+                await gate.wait()
+            return "/tmp/fake.wav", None
+        monkeypatch.setattr(ask, "_synthesize", fake_synth)
+
+        async def scenario():
+            _, job1 = ask.speak_prepare("Slow first chunk.")
+            stale_task = asyncio.create_task(ask.speak_synthesize_job(job1))
+            await asyncio.sleep(0)  # let the stale task block on gate.wait()
+
+            ask.speak_prepare("New chunk one. New chunk two.")
+            gate.set()  # release the stale task now that it's superseded
+            await stale_task
+
+            return ask.speak_status()
+
+        status = asyncio.run(scenario())
+        assert status["total"] == 2, \
+            "stale task's completion must not overwrite the new job's status"
+
+    def test_superseded_job_cleans_up_its_own_rendered_wav(self, monkeypatch, tmp_path):
+        """The supersede-race fix makes the stale task write into an
+        orphaned dict nobody reads — but the WAV file it renders after being
+        superseded is real, on disk, and must not leak forever."""
+        gate = asyncio.Event()
+        stale_wav = tmp_path / "stale_chunk.wav"
+
+        async def fake_synth(text):
+            if text == "Slow first chunk.":
+                await gate.wait()
+                stale_wav.write_bytes(b"fake wav data")
+                return str(stale_wav), None
+            return str(tmp_path / f"{text}.wav"), None
+        monkeypatch.setattr(ask, "_synthesize", fake_synth)
+
+        async def scenario():
+            _, job1 = ask.speak_prepare("Slow first chunk.")
+            stale_task = asyncio.create_task(ask.speak_synthesize_job(job1))
+            await asyncio.sleep(0)  # let the stale task block on gate.wait()
+
+            ask.speak_prepare("New chunk one. New chunk two.")
+            gate.set()  # release the stale task now that it's superseded
+            await stale_task
+
+        asyncio.run(scenario())
+
+        assert not stale_wav.exists(), \
+            "WAV rendered by a superseded job's stale task must be cleaned up, not leaked"
+
+    def test_two_back_to_back_prepares_before_either_task_starts_running_dont_collide(
+        self, monkeypatch
+    ):
+        """Regression guard for the OTHER supersede race (finding 2): if
+        speak_synthesize_job() read the _speak_job global itself instead of
+        taking the job dict as a parameter, then scheduling two tasks
+        back-to-back — via asyncio.create_task() — WITHOUT awaiting either
+        first would let both tasks start running only once the event loop
+        gets around to them, by which point _speak_job already points at
+        job2. Both tasks would then agree "I am the current job" and both
+        would render into job2["chunks"], doubling every chunk played.
+
+        Deliberately does NOT use the asyncio.Event-gated ordering trick
+        from the other supersede tests above — that trick forces task A to
+        start and block before task B is even created, which guarantees
+        task A captures the then-current (first) job and hides this exact
+        bug. Here neither task has had a scheduling slot when both are
+        created.
+        """
+        rendered = []
+        async def fake_synth(text):
+            rendered.append(text)
+            return f"/tmp/fake_{text}.wav", None
+        monkeypatch.setattr(ask, "_synthesize", fake_synth)
+
+        async def scenario():
+            _, job1 = ask.speak_prepare("Job one chunk.")
+            task1 = asyncio.create_task(ask.speak_synthesize_job(job1))
+            _, job2 = ask.speak_prepare("Job two chunk A. Job two chunk B.")
+            task2 = asyncio.create_task(ask.speak_synthesize_job(job2))
+
+            await task1
+            await task2
+            return job1, job2
+
+        job1, job2 = asyncio.run(scenario())
+
+        # job1 was superseded before its task got to run its loop body to
+        # completion: it renders its one chunk, notices job1 is no longer
+        # _speak_job on the very first iteration, cleans that render up, and
+        # returns — without ever appending into job1["chunks"].
+        assert job1["chunks"] == []
+        assert job1["done"] == 0
+
+        # job2 (the current job) must have rendered its own two chunks
+        # exactly once each — not duplicated, not stolen by job1's task.
+        assert job2["chunks"] == [
+            "/tmp/fake_Job two chunk A..wav",
+            "/tmp/fake_Job two chunk B..wav",
+        ]
+        assert job2["done"] == 2
+        assert job2["state"] == "ready"
+
+        status = ask.speak_status()
+        assert status["total"] == 2 and status["done"] == 2 and status["state"] == "ready"
+
+
+class TestSpeakPlay:
+    def setup_method(self):
+        ask._speak_job = {"state": "idle", "done": 0, "total": 0,
+                          "chunks": [], "error": None}
+
+    def test_rejects_when_not_ready(self):
+        result = asyncio.run(ask.speak_play(esp32="fake-esp32"))
+        assert result == {"ok": False, "error": "nothing ready to play (state=idle)"}
+
+    def test_plays_every_chunk_in_order_then_resets_to_idle(self, monkeypatch):
+        ask._speak_job = {"state": "ready", "done": 2, "total": 2,
+                          "chunks": ["/tmp/a.wav", "/tmp/b.wav"], "error": None}
+
+        played = []
+        async def fake_play_wav(esp32, wav_path, **kwargs):
+            played.append(wav_path)
+        monkeypatch.setattr(ask, "play_wav", fake_play_wav)
+        monkeypatch.setattr(ask, "playback_generation", lambda: 0)
+
+        removed = []
+        monkeypatch.setattr(ask.os, "remove", lambda p: removed.append(p))
+
+        result = asyncio.run(ask.speak_play(esp32="fake-esp32"))
+
+        assert played == ["/tmp/a.wav", "/tmp/b.wav"]
+        assert result["ok"] is True
+        assert result["duration_ms"] >= 0
+        # Each chunk's .wav plus its two nigel-voice sidecar files
+        # (.tts.wav, .prompt.txt) must all be removed — see
+        # TestSpeakCleanupJob for a focused test of this behavior.
+        assert set(removed) == {
+            "/tmp/a.wav", "/tmp/a.tts.wav", "/tmp/a.prompt.txt",
+            "/tmp/b.wav", "/tmp/b.tts.wav", "/tmp/b.prompt.txt",
+        }
+        assert ask.speak_status()["state"] == "idle"
+
+    def test_only_the_final_chunk_pays_the_settle_pause(self, monkeypatch):
+        """play_wav()'s default quick=False adds a 1.5s post-roll sleep —
+        paying that between every sentence of the same script is exactly
+        the "nearly 5 second gap between sentences" bug this guards
+        against. Only the last chunk should play without quick=True."""
+        ask._speak_job = {"state": "ready", "done": 3, "total": 3,
+                          "chunks": ["/tmp/a.wav", "/tmp/b.wav", "/tmp/c.wav"],
+                          "error": None}
+
+        calls = []
+        async def fake_play_wav(esp32, wav_path, **kwargs):
+            calls.append((wav_path, kwargs.get("quick", False)))
+        monkeypatch.setattr(ask, "play_wav", fake_play_wav)
+        monkeypatch.setattr(ask, "playback_generation", lambda: 0)
+        monkeypatch.setattr(ask.os, "remove", lambda p: None)
+
+        asyncio.run(ask.speak_play(esp32="fake-esp32"))
+
+        assert calls == [
+            ("/tmp/a.wav", True),
+            ("/tmp/b.wav", True),
+            ("/tmp/c.wav", False),
+        ]
+
+    def test_stop_mid_sequence_aborts_remaining_chunks(self, monkeypatch):
+        """A /nigel/audio/stop bumping the generation counter between chunks
+        must stop the loop, not just the one clip that was interrupted."""
+        ask._speak_job = {"state": "ready", "done": 3, "total": 3,
+                          "chunks": ["/tmp/a.wav", "/tmp/b.wav", "/tmp/c.wav"],
+                          "error": None}
+
+        gen = {"value": 0}
+        monkeypatch.setattr(ask, "playback_generation", lambda: gen["value"])
+
+        played = []
+        async def fake_play_wav(esp32, wav_path, **kwargs):
+            played.append(wav_path)
+            if wav_path == "/tmp/a.wav":
+                gen["value"] += 1  # simulate a stop landing right after chunk 1
+        monkeypatch.setattr(ask, "play_wav", fake_play_wav)
+        monkeypatch.setattr(ask.os, "remove", lambda p: None)
+
+        result = asyncio.run(ask.speak_play(esp32="fake-esp32"))
+
+        assert played == ["/tmp/a.wav"], "must not play b.wav or c.wav after the stop"
+        assert result == {"ok": False, "error": "stopped"}
+        assert ask.speak_status()["state"] == "idle"
+
+    def test_playback_exception_surfaces_as_error_and_resets_state(self, monkeypatch):
+        ask._speak_job = {"state": "ready", "done": 1, "total": 1,
+                          "chunks": ["/tmp/a.wav"], "error": None}
+        monkeypatch.setattr(ask, "playback_generation", lambda: 0)
+
+        async def failing_play_wav(esp32, wav_path, **kwargs):
+            raise RuntimeError("esp32 gone")
+        monkeypatch.setattr(ask, "play_wav", failing_play_wav)
+        monkeypatch.setattr(ask.os, "remove", lambda p: None)
+
+        result = asyncio.run(ask.speak_play(esp32="fake-esp32"))
+
+        assert result == {"ok": False, "error": "playback failed: esp32 gone"}
+        assert ask.speak_status()["state"] == "idle"
+
+    def test_prepare_landing_mid_play_does_not_stomp_the_new_jobs_state(
+        self, monkeypatch, tmp_path
+    ):
+        """Regression guard for finding 3: speak_play() must reset/clean up
+        the job it actually captured, not whatever _speak_job happens to be
+        by the time it finishes. If a speak_prepare() call lands while this
+        play is still mid-loop, _speak_job gets reassigned to a new
+        ("synthesizing") job — and the play task, on finishing, must leave
+        that new job alone rather than stomping it back to idle/0/0."""
+        job1_wav = tmp_path / "job1_chunk.wav"
+        job1_wav.write_bytes(b"fake wav data")
+        ask._speak_job = {"state": "ready", "done": 1, "total": 1,
+                          "chunks": [str(job1_wav)], "error": None}
+        monkeypatch.setattr(ask, "playback_generation", lambda: 0)
+
+        gate = asyncio.Event()
+        async def fake_play_wav(esp32, wav_path, **kwargs):
+            await gate.wait()
+        monkeypatch.setattr(ask, "play_wav", fake_play_wav)
+
+        async def scenario():
+            play_task = asyncio.create_task(ask.speak_play(esp32="fake-esp32"))
+            await asyncio.sleep(0)  # let play_task start and block in play_wav
+
+            # A new prepare() lands while the old job is still mid-playback.
+            _, job2 = ask.speak_prepare("New job while playing.")
+
+            gate.set()  # let the stalled playback finish
+            result = await play_task
+            return result, job2
+
+        result, job2 = asyncio.run(scenario())
+
+        assert result["ok"] is True
+        # job2 — the now-current job — must still read exactly as
+        # speak_prepare() left it: not stomped to idle/0/0 by the play
+        # task's cleanup, which captured and must only ever touch job1.
+        assert job2["state"] == "synthesizing"
+        assert job2["done"] == 0
+        assert job2["total"] == 1
+        assert ask.speak_status() == {
+            "state": "synthesizing", "done": 0, "total": 1, "error": None,
+        }
+
+
+class TestSpeakCleanupJob:
+    def test_removes_wav_and_both_nigel_voice_sidecar_files(self, tmp_path):
+        """nigel-voice writes THREE files per invocation derived from
+        NIGEL_VOICE_OUT: the .wav itself, <base>.tts.wav, and
+        <base>.prompt.txt (see ~/.local/bin/nigel-voice). Every chunk's WAV
+        that ever lands in a job's "chunks" list drags those two sidecar
+        files along with it, so _speak_cleanup_job() must delete all three
+        per chunk — not just the .wav — or they leak forever on the
+        long-running production box."""
+        wav_path = tmp_path / "chunk_1234.wav"
+        tts_path = tmp_path / "chunk_1234.tts.wav"
+        prompt_path = tmp_path / "chunk_1234.prompt.txt"
+        for p in (wav_path, tts_path, prompt_path):
+            p.write_bytes(b"x")
+
+        ask._speak_job = {"state": "ready", "done": 1, "total": 1,
+                          "chunks": [str(wav_path)], "error": None}
+
+        ask._speak_cleanup_job()
+
+        assert not wav_path.exists()
+        assert not tts_path.exists(), "the .tts.wav sidecar must also be removed"
+        assert not prompt_path.exists(), "the .prompt.txt sidecar must also be removed"
+
+    def test_safe_to_call_when_sidecar_files_are_already_gone(self, tmp_path):
+        """Only the main .wav was ever created (e.g. nigel-voice never wrote
+        the sidecars for some reason) — cleanup must not raise."""
+        wav_path = tmp_path / "chunk_5678.wav"
+        wav_path.write_bytes(b"x")
+
+        ask._speak_job = {"state": "ready", "done": 1, "total": 1,
+                          "chunks": [str(wav_path)], "error": None}
+
+        ask._speak_cleanup_job()  # must not raise
+
+        assert not wav_path.exists()
+
+
 class TestSynthesizeAndPlay:
     """Direct tests of _synthesize_and_play() — every other test in this
     file monkeypatches it away entirely, so its own logic (the

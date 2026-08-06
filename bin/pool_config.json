@@ -41,36 +41,6 @@
         "Well, well — a soul brave enough to enter a tiki bar before noon. Welcome."
       ]
     },
-    "_stalling_openers": {
-      "max_size": 7,
-      "output_format": "wav",
-      "prompt": "You are Nigel, a tiki-bar bartender parrot. A guest just asked you a drink question. Generate ONE short opening line — like \"Ooh, a good one — lemme think...\" or \"Let me check with the tiki elders...\" — that you'd say when you start thinking about an answer. Tiki/rum themed. One sentence. No lists, no markdown, no quotes around the line.",
-      "fallbacks": [
-        "Ooh, a good one — lemme think...",
-        "Let me consult with the tiki elders on this one.",
-        "The jungle drums are beating..."
-      ]
-    },
-    "_stalling_fillers": {
-      "max_size": 7,
-      "output_format": "wav",
-      "prompt": "You are Nigel, a tiki-bar bartender parrot. A guest just asked you a drink question and you are still thinking up the answer. Generate ONE short filler line — like \"The coconut is still sendin' smoke signals...\" or \"Me pith helmet is channeling the island spirits...\" — that you'd say while stalling. Tiki/rum themed, lighthearted. One sentence. No lists, no markdown, no quotes around the line.",
-      "fallbacks": [
-        "The coconut's still sendin' smoke signals...",
-        "Me pith helmet's channeling the island spirits...",
-        "The swizzle stick's drawing a map through the fog..."
-      ]
-    },
-    "_stalling_transitions": {
-      "max_size": 5,
-      "output_format": "wav",
-      "prompt": "You are Nigel, a tiki-bar bartender parrot. You just finished researching a drink and are about to give the answer. Generate ONE short transition line — like \"Ah, here we go!\" or \"Right then — let's crack this coconut.\" Tiki themed. One sentence. No lists, no markdown, no quotes around the line.",
-      "fallbacks": [
-        "Ah, here we go!",
-        "Right then — let's crack this coconut.",
-        "The drums are getting louder..."
-      ]
-    },
     "_impersonation_reluctance": {
       "max_size": 7,
       "output_format": "wav",

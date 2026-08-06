@@ -2,6 +2,36 @@
 
 > Dates below are UTC.
 
+## 2026-08-06 — Stalling banter: curated bits replace random pools
+
+The stalling phase made Nigel sound unhinged: `play_thinking` pulled every
+line independently from Hermes-generated pools, so a long wait produced a
+string of unrelated tiki metaphors — no thread between lines, no
+acknowledgment of the question, and unsupervised small-model output going
+straight into rotation. On prod the opener pool was empty and the filler
+pool held three stale entries, so what little he said also repeated.
+
+Stalling is now scripted. `bin/stalling_bits.json` holds ~9 curated "bits" —
+escalating micro-stories (setup → fillers in order → closer) — plus
+category openers that acknowledge the question (rum/gin/whiskey/tequila/
+vodka/tropical/food/general via keyword match). `bin/stalling_bits.py`
+plans each stall: closer first (wired into the transition file before any
+playback, since the loop is SIGKILLed when the LLM returns), rotation state
+so the same bit never plays twice in a row, and never-crash degradation to
+the old hardcoded lines. When a bit runs out, Nigel goes quiet — the
+thinking-phase body loop keeps him alive — instead of reciting an eighth
+metaphor. `play_transition_phrase` now plays closers via the render cache
+(`speak_cached`), so the payoff line is instant instead of paying live TTS
+right when the answer is ready.
+
+The `_stalling_*` pools are gone from `pool_config.json` (Hermes is out of
+the stalling business). All bit lines are pre-rendered and prune-protected
+via `render_cache_wavs.py`'s new `collect_stalling_bits()`. New bits come
+from `bin/draft_stalling_bits.py` (drafts via claude CLI with approved bits
+as few-shot; `review`/`approve`/`reject` gate entry into the manifest).
+Tests: `test_stalling_bits.py`, `test_draft_stalling_bits.py`, and
+stalling-bit coverage in `test_render_cache_wavs.py`.
+
 ## 2026-08-06 — Body keeps moving through the whole LLM wait
 
 The stalling routine hid the LLM's latency with banter, but the body only

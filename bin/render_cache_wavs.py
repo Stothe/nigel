@@ -126,6 +126,27 @@ def collect_fixed_phrases() -> set[str]:
     return {p for p in phrases if _is_text_candidate(p)}
 
 
+def collect_stalling_bits() -> set[str]:
+    """Every line from stalling_bits.json (category openers, bit setups,
+    fillers, closers), via stalling_bits.py's own collector so the manifest
+    format has a single reader. Missing module/manifest degrades to an empty
+    set with a warning — the sweep must not fail, but an unprotected bits
+    manifest means every prune deletes the stall WAVs and each stall re-pays
+    synthesis latency.
+    """
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from stalling_bits import collect_texts as collect_bits_texts
+    except Exception as e:
+        print(f"render_cache_wavs: stalling bits unavailable ({e}), bits unprotected", file=sys.stderr)
+        return set()
+    try:
+        return {t for t in collect_bits_texts() if _is_text_candidate(t)}
+    except Exception as e:
+        print(f"render_cache_wavs: stalling bits collection failed ({e}), bits unprotected", file=sys.stderr)
+        return set()
+
+
 def resolve_nigel_voice() -> str:
     return os.environ.get("NIGEL_VOICE_BIN") or "nigel-voice"
 
@@ -280,7 +301,7 @@ def main(argv=None) -> int:
         return 0
 
     try:
-        texts = collect_texts(cache_dir) | collect_fixed_phrases()
+        texts = collect_texts(cache_dir) | collect_fixed_phrases() | collect_stalling_bits()
         live = live_hashes(texts)
 
         nigel_voice = resolve_nigel_voice()

@@ -128,9 +128,6 @@ in `bin/pool_config.json` that specifies max size, LLM prompt, skills, and stati
 |------|------|------|---------|
 | `_parrot_taunts` | Dynamic | 3 | LLM regenerated after use |
 | `_greetings` | Dynamic | 5 | LLM regenerated after use |
-| `_stalling_openers` | Dynamic | 7 | LLM regenerated after use |
-| `_stalling_fillers` | Dynamic | 7 | LLM regenerated after use |
-| `_stalling_transitions` | Dynamic | 5 | LLM regenerated after use |
 | `_shitlist` | Dynamic | 5/drink | LLM regenerated per drink key |
 | `_impersonation_reluctance` | Static | 7 | Never refreshed (authored voice) |
 | `_impersonation_acquiescence` | Static | 6 | Never refreshed |
@@ -144,6 +141,16 @@ ENTRY=$(pool_get _parrot_taunts)              # read random entry, returns its t
 pool_refresh_bg _parrot_taunts "$ENTRY"       # evict that exact entry by identity,
                                                # fire background LLM refresh
 ```
+
+Stalling banter no longer comes from pools. `play_thinking` asks
+`stalling_bits.py` for a plan built from `stalling_bits.json`: a category
+opener that acknowledges the question (keyword-matched: rum, gin, whiskey,
+tequila, vodka, tropical, food, general) plus ONE curated "bit" — a scripted
+micro-story whose setup and fillers play in order, with a closer that fires
+via the transition mechanism when the answer lands. Bits rotate (never the
+same one twice in a row) and every line is pre-rendered through the render
+cache. New bits are drafted with `draft_stalling_bits.py` (claude CLI) and
+enter `stalling_bits.json` only after human approval.
 `pool_refresh_bg` evicts by the exact value read, not by position — an index
 captured at read time goes stale the moment a concurrent refresher pops an
 earlier entry, which would evict the wrong one. `refresh_nigel_pool.py` still

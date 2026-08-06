@@ -438,59 +438,55 @@ PY
     return 0
 }
 
-# --- Progressive stalling (reads from pool cache) ---
+# --- Progressive stalling (coherent bits from stalling_bits.json) ---
+# stalling_bits.py picks a category opener that acknowledges the question
+# plus ONE bit — a scripted micro-story whose lines play IN ORDER — and a
+# closer that pays the bit off when the answer arrives. Replaces the old
+# random-pool stalling, whose independent lines made Nigel sound unhinged.
 play_thinking() {
-    local OPENER_RESULT OPENER
-    local TRANS_RESULT TRANS
+    local QUESTION="$1"
+    local CLOSER="" OPENER=""
+    local -a LINES=()
+    local tag text
+    # CLOSER is emitted first so the transition file is wired before any
+    # playback: this loop is SIGKILLed the moment the LLM returns, and a
+    # late write would be lost (or worse, leak into the NEXT run).
+    while IFS=$'\t' read -r tag text; do
+        case "$tag" in
+            CLOSER) CLOSER="$text" ;;
+            OPENER) OPENER="$text" ;;
+            LINE)   LINES+=("$text") ;;
+        esac
+    done < <(python3 "$HOME/.local/bin/stalling_bits.py" plan "$QUESTION" 2>/dev/null)
 
-    # pool_get prints the entry VALUE; that same value is later handed to
-    # pool_refresh_bg as the eviction identity. Refresh fires only when the
-    # entry came from the pool (RESULT non-empty), never for the hardcoded
-    # fallbacks, which do not exist in the cache.
-    OPENER_RESULT=$(pool_get "_stalling_openers")
-    if [ -n "$OPENER_RESULT" ]; then
-        OPENER="$OPENER_RESULT"
-    else
+    # Degraded path (manifest missing/corrupt/empty): minimal stall. Both
+    # lines live in fixed_phrases.json so they stay pre-rendered.
+    if [ ${#LINES[@]} -eq 0 ]; then
         OPENER="Let me think..."
+        CLOSER="Here we go!"
     fi
-
-    TRANS_RESULT=$(pool_get "_stalling_transitions")
-    if [ -n "$TRANS_RESULT" ]; then
-        TRANS="$TRANS_RESULT"
-    else
-        TRANS="Here we go!"
-    fi
-    # Store transition text for play_transition_phrase fallback. Rewrite the
-    # file on EVERY run: it used to be written only when this run's transition
-    # was text, so a WAV-transition run spoke the PREVIOUS run's stale text.
-    # WAV paths (including stale ones whose file is gone — never hand a
-    # filename to TTS) leave the file empty.
-    if [ ! -f "$TRANS" ] && [[ "$TRANS" != *.wav ]]; then
-        printf '%s\n' "$TRANS" > /tmp/nigel_transition.txt 2>/dev/null
-    else
-        : > /tmp/nigel_transition.txt 2>/dev/null
-    fi
+    printf '%s\n' "$CLOSER" > /tmp/nigel_transition.txt 2>/dev/null
 
     local wav="$SMALLTALK_DIR/transitions/thinking.wav"
     [ -f "$wav" ] && beakplay "$wav" 2>/dev/null
     if [ -n "$OPENER" ]; then
-        speak_pool_entry "$OPENER"
+        speak_cached "$OPENER"
     fi
-    [ -n "$OPENER_RESULT" ] && pool_refresh_bg "_stalling_openers" "$OPENER_RESULT"
-    [ -n "$TRANS_RESULT" ] && pool_refresh_bg "_stalling_transitions" "$TRANS_RESULT"
 
-    local rounds=0
-    while true; do
-        rounds=$((rounds + 1))
-        [ $rounds -ge 8 ] && break
-        local FILLER
-        FILLER=$(pool_get "_stalling_fillers")
-        [ -z "$FILLER" ] && break
+    # Setup follows the opener after a short beat (they read as one thought);
+    # each later filler waits a natural thinking-pause. After the last line
+    # the bird goes QUIET — the thinking-phase body loop keeps him alive, and
+    # silence beats an eighth unrelated metaphor.
+    local i DELAY
+    for ((i = 0; i < ${#LINES[@]}; i++)); do
+        if [ "$i" -eq 0 ]; then
+            sleep 2
+        else
+            DELAY=$((RANDOM % 12 + 7)); sleep $DELAY
+        fi
         trap "" SIGTERM SIGINT
-        speak_pool_entry "$FILLER"
+        speak_cached "${LINES[$i]}"
         trap - SIGTERM SIGINT
-        pool_refresh_bg "_stalling_fillers" "$FILLER"
-        local DELAY=$((RANDOM % 12 + 7)); sleep $DELAY
     done
 }
 
@@ -880,7 +876,10 @@ play_transition_phrase() {
     local TRANS
     TRANS=$(cat /tmp/nigel_transition.txt 2>/dev/null)
     if [ -n "$TRANS" ]; then
-        speak-pi "$TRANS"
+        # speak_cached, not speak-pi: bit closers are pre-rendered, so the
+        # payoff line plays instantly instead of paying live TTS latency
+        # right when the answer is ready.
+        speak_cached "$TRANS"
     fi
 }
 
@@ -969,7 +968,7 @@ process_question() {
     # ask_local_llm failure kills it before its write, and play_transition
     # would speak the PREVIOUS run's text.
     : > /tmp/nigel_transition.txt 2>/dev/null
-    play_thinking &
+    play_thinking "$QUESTION" &
     STALL_PID=$!
     # DB already checked above - if we're here, both DB + caches missed
     OUTPUT=$(ask_local_llm "$QUESTION")

@@ -73,6 +73,10 @@ def run_renderer(cache_dir, stub, tmp_path, extra_args=(), extra_env=None):
         # real bin/fixed_phrases.json (the script-dir default) doesn't leak
         # extra renders into tests. Fixed-phrase tests override this.
         "NIGEL_FIXED_PHRASES": str(tmp_path / "no-fixed-phrases.json"),
+        # Same reasoning for the stalling-bits manifest: point it at a
+        # nonexistent file so the repo's real bin/stalling_bits.json doesn't
+        # leak extra renders into tests. Stalling-bits tests override this.
+        "NIGEL_STALLING_BITS": str(tmp_path / "no-stalling-bits.json"),
     }
     if extra_env:
         env.update(extra_env)
@@ -380,6 +384,9 @@ class TestFixedPhrases:
             "NIGEL_VOICE_BIN": str(stub),
             "STUB_LOG": str(tmp_path / "stub_invocations.log"),
             "NIGEL_REPO": str(tmp_path / "no-such-repo"),
+            # Not under test here — point it at a nonexistent file so the
+            # real bin/stalling_bits.json doesn't leak extra renders in.
+            "NIGEL_STALLING_BITS": str(tmp_path / "no-stalling-bits.json"),
         }
         env.pop("NIGEL_FIXED_PHRASES", None)
         result = subprocess.run(
@@ -422,6 +429,70 @@ class TestFixedPhrases:
         assert not missing, (
             f"literal speak_cached phrases in bin/ask-bird missing from "
             f"bin/fixed_phrases.json: {missing}")
+
+
+class TestStallingBits:
+    """Stalling-bit lines (openers/setups/fillers/closers from
+    bin/stalling_bits.json, via bin/stalling_bits.py's own collect_texts())
+    live in no cache index either, so the sweep must learn them through
+    collect_stalling_bits() — render them, and never prune their WAVs.
+    Mirrors TestFixedPhrases: same shape of regression, different manifest.
+    """
+
+    def _manifest(self, tmp_path):
+        """A small real-shaped manifest plus the full list of texts it
+        should yield (category opener, bit setup, filler, closer)."""
+        manifest = tmp_path / "stalling.json"
+        manifest.write_text(json.dumps({
+            "category_keywords": {},
+            "category_openers": {"general": ["Give me a tick..."]},
+            "bits": {
+                "bit_a": {
+                    "setup": "Checking the shelf...",
+                    "fillers": ["Still checking..."],
+                    "closer": "Found it!",
+                },
+            },
+        }))
+        texts = ["Give me a tick...", "Checking the shelf...", "Still checking...", "Found it!"]
+        return manifest, texts
+
+    def test_stalling_bit_lines_are_rendered_and_survive_prune(self, tmp_path):
+        cache_dir = tmp_path / "cache"
+        cache_dir.mkdir()
+        (cache_dir / "cache_index.json").write_text(json.dumps({}))
+        manifest, texts = self._manifest(tmp_path)
+
+        stub = make_stub(tmp_path)
+        result, invocations = run_renderer(
+            cache_dir, stub, tmp_path,
+            extra_env={"NIGEL_STALLING_BITS": str(manifest)})
+
+        assert result.returncode == 0, result.stderr
+        assert sorted(invocations) == sorted(texts)
+
+        # If the prune pass (which runs at the end of this same sweep) didn't
+        # know these texts were live, it would have deleted them right back
+        # out from under the render that just happened.
+        tts_cache = cache_dir / "tts_cache"
+        for text in texts:
+            h = text_hash(text)
+            assert (tts_cache / f"tts_{h}.wav").exists(), f"missing wav for {text!r}"
+            assert (tts_cache / f"tts_{h}.txt").read_text() == text
+
+    def test_missing_stalling_bits_manifest_degrades_with_warning(self, tmp_path):
+        cache_dir = tmp_path / "cache"
+        cache_dir.mkdir()
+        (cache_dir / "cache_index.json").write_text(json.dumps({"q1": "Still works"}))
+
+        stub = make_stub(tmp_path)
+        result, invocations = run_renderer(
+            cache_dir, stub, tmp_path,
+            extra_env={"NIGEL_STALLING_BITS": str(tmp_path / "does-not-exist.json")})
+
+        assert result.returncode == 0, result.stderr
+        assert invocations == ["Still works"]
+        assert "stalling_bits" in result.stderr.lower()
 
 
 @pytest.mark.skipif(shutil.which("sha256sum") is None,

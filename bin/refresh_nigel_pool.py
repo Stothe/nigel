@@ -104,12 +104,18 @@ def save_cache(cache):
 
 
 def _cleanup_stale_wav(entry):
-    """Delete the WAV file if entry is a WAV path. No-op for text entries."""
-    if isinstance(entry, str) and entry.startswith(WAV_CACHE_DIR) and os.path.exists(entry):
-        try:
-            os.remove(entry)
-        except OSError:
-            pass
+    """Delete the WAV file and its beak-envelope sidecar (<wav>.env.json)
+    if entry is a WAV path. No-op for text entries.
+
+    Pool filenames are timestamped and never reused, so a sidecar left
+    behind here would be litter forever — nothing else ever deletes it.
+    """
+    if isinstance(entry, str) and entry.startswith(WAV_CACHE_DIR):
+        for path in (entry, entry + ".env.json"):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
 
 
 def prune_stale_wav_entries(cache):
@@ -123,7 +129,10 @@ def prune_stale_wav_entries(cache):
     through the normal LLM/fallback path on later refreshes.
 
     Only absolute paths ending in .wav are candidates — text entries are
-    never touched. Returns the number of entries dropped.
+    never touched. A dropped entry's beak-envelope sidecar (<wav>.env.json)
+    is deleted too: the WAV is already gone, so the sidecar is orphaned and
+    the timestamped filename will never be reused. Returns the number of
+    entries dropped.
     """
     def is_stale(entry):
         return (
@@ -133,11 +142,23 @@ def prune_stale_wav_entries(cache):
             and not os.path.exists(entry)
         )
 
+    def drop_stale(pool):
+        kept = []
+        for e in pool:
+            if is_stale(e):
+                try:
+                    os.remove(e + ".env.json")
+                except OSError:
+                    pass
+            else:
+                kept.append(e)
+        return kept
+
     dropped = 0
     for key, pool in cache.items():
         if key == "_shitlist" or not isinstance(pool, list):
             continue
-        kept = [e for e in pool if not is_stale(e)]
+        kept = drop_stale(pool)
         dropped += len(pool) - len(kept)
         cache[key] = kept
 
@@ -145,7 +166,7 @@ def prune_stale_wav_entries(cache):
     if isinstance(shitlist, dict):
         for drink, pool in shitlist.items():
             if isinstance(pool, list):
-                kept = [e for e in pool if not is_stale(e)]
+                kept = drop_stale(pool)
                 dropped += len(pool) - len(kept)
                 shitlist[drink] = kept
 

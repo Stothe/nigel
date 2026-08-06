@@ -5,8 +5,9 @@ play instantly instead of paying nigel-voice synthesis latency at answer time.
 Sweeps cache_index.json and recommend_cache.json for text entries (as opposed
 to values that are already WAV paths), renders any that are missing their
 content-addressed target WAV via nigel-voice, warms the beak-envelope disk
-cache for each fresh render, and prunes tts_cache files that no longer
-correspond to a live text entry.
+cache for each fresh render, prunes tts_cache files that no longer
+correspond to a live text entry, and sweeps orphaned *.wav.env.json
+envelope sidecars (WAV gone) anywhere under the cache root.
 
 Content-addressed target for text T: <cache_dir>/tts_cache/tts_<HASH>.wav
 where HASH = sha256(T.encode("utf-8")).hexdigest()[:16]. Other components
@@ -93,6 +94,36 @@ def collect_texts(cache_dir: Path) -> set[str]:
                             texts.add(item)
 
     return texts
+
+
+def fixed_phrases_path() -> Path:
+    env = os.environ.get("NIGEL_FIXED_PHRASES")
+    if env:
+        return Path(env)
+    return Path(__file__).resolve().parent / "fixed_phrases.json"
+
+
+def collect_fixed_phrases() -> set[str]:
+    """Phrases bin/ask-bird speaks via speak_cached that live in no cache
+    index (set_mode's mode-flip lines). Listed in fixed_phrases.json next to
+    this script (override: NIGEL_FIXED_PHRASES) so the sweep renders them and
+    prune treats them as live — otherwise every sweep deleted the stashed
+    mode-flip WAVs and each flip re-paid full synthesis latency.
+    """
+    path = fixed_phrases_path()
+    if not path.exists():
+        print(f"render_cache_wavs: no fixed-phrases manifest at {path}, fixed phrases unprotected", file=sys.stderr)
+        return set()
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as e:
+        print(f"render_cache_wavs: skipping unreadable {path}: {e}", file=sys.stderr)
+        return set()
+    phrases = data.get("phrases") if isinstance(data, dict) else None
+    if not isinstance(phrases, list):
+        print(f"render_cache_wavs: {path} has no 'phrases' list, fixed phrases unprotected", file=sys.stderr)
+        return set()
+    return {p for p in phrases if _is_text_candidate(p)}
 
 
 def resolve_nigel_voice() -> str:
@@ -192,6 +223,30 @@ def prune(tts_cache: Path, live: set[str], dry_run: bool):
                     print(f"render_cache_wavs: failed to prune {path}: {e}", file=sys.stderr)
 
 
+def sweep_orphan_sidecars(cache_dir: Path, dry_run: bool):
+    """Delete *.wav.env.json files anywhere under cache_dir whose WAV is gone.
+
+    refresh_nigel_pool.py used to delete evicted pool WAVs without their
+    envelope sidecars; pool filenames are timestamped and never reused, so
+    those orphans would sit in wav_cache/ forever without this sweep. Only
+    the exact .wav.env.json naming from nigel_api.audio is matched, and a
+    sidecar is only removed when its WAV does not exist — a live sidecar is
+    never touched.
+    """
+    for sidecar in sorted(cache_dir.rglob("*.wav.env.json")):
+        wav = Path(str(sidecar)[: -len(".env.json")])
+        if wav.exists():
+            continue
+        if dry_run:
+            print(f"render_cache_wavs: [dry-run] would remove orphan sidecar {sidecar}", file=sys.stderr)
+        else:
+            print(f"render_cache_wavs: removing orphan sidecar {sidecar}", file=sys.stderr)
+            try:
+                sidecar.unlink()
+            except OSError as e:
+                print(f"render_cache_wavs: failed to remove orphan sidecar {sidecar}: {e}", file=sys.stderr)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache-dir", default=os.path.expanduser("~/.nigel_cache"),
@@ -225,7 +280,7 @@ def main(argv=None) -> int:
         return 0
 
     try:
-        texts = collect_texts(cache_dir)
+        texts = collect_texts(cache_dir) | collect_fixed_phrases()
         live = live_hashes(texts)
 
         nigel_voice = resolve_nigel_voice()
@@ -256,6 +311,7 @@ def main(argv=None) -> int:
                 failed += 1
 
         prune(tts_cache, live, args.dry_run)
+        sweep_orphan_sidecars(cache_dir, args.dry_run)
 
         print(
             f"render_cache_wavs: done — {rendered} rendered, {skipped_existing} already cached, "

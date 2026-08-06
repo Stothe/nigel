@@ -11,12 +11,20 @@ import fcntl
 import hashlib
 import json
 import os
+import re
+import shutil
 import stat
 import subprocess
 import sys
 from pathlib import Path
 
-RENDER_SCRIPT = Path(__file__).resolve().parents[1] / "bin" / "render_cache_wavs.py"
+import pytest
+
+BIN_DIR = Path(__file__).resolve().parents[1] / "bin"
+RENDER_SCRIPT = BIN_DIR / "render_cache_wavs.py"
+ASK_BIRD = BIN_DIR / "ask-bird"
+POOL_SH = BIN_DIR / "pool.sh"
+FIXED_PHRASES_MANIFEST = BIN_DIR / "fixed_phrases.json"
 
 
 def text_hash(text: str) -> str:
@@ -61,6 +69,10 @@ def run_renderer(cache_dir, stub, tmp_path, extra_args=(), extra_env=None):
         # nigel_api package — envelope warming is best-effort per spec and
         # not under test here.
         "NIGEL_REPO": str(tmp_path / "no-such-repo"),
+        # Point the fixed-phrases manifest at a nonexistent file so the repo's
+        # real bin/fixed_phrases.json (the script-dir default) doesn't leak
+        # extra renders into tests. Fixed-phrase tests override this.
+        "NIGEL_FIXED_PHRASES": str(tmp_path / "no-fixed-phrases.json"),
     }
     if extra_env:
         env.update(extra_env)
@@ -189,6 +201,56 @@ class TestRenderSweep:
         assert unrelated.exists()
         assert unrelated.read_text() == "do not touch"
 
+    def test_orphan_envelope_sidecars_swept_across_cache_root(self, tmp_path):
+        """Sidecars (<wav>.env.json) whose WAV is gone must be swept anywhere
+        under the cache root — notably wav_cache/, where the pool refresher
+        historically deleted evicted WAVs without their sidecars and the
+        timestamped filenames are never reused."""
+        cache_dir = tmp_path / "cache"
+        cache_dir.mkdir()
+        (cache_dir / "cache_index.json").write_text(json.dumps({}))
+        wav_cache = cache_dir / "wav_cache"
+        wav_cache.mkdir()
+
+        orphan = wav_cache / "banter_1700000000000.wav.env.json"
+        orphan.write_text("{}")
+        live_wav = wav_cache / "banter_1700000000001.wav"
+        live_wav.write_bytes(b"RIFF")
+        live_sidecar = wav_cache / "banter_1700000000001.wav.env.json"
+        live_sidecar.write_text("{}")
+        # Root-level orphan (e.g. a demo wav's sidecar) is swept too.
+        root_orphan = cache_dir / "demo_full.wav.env.json"
+        root_orphan.write_text("{}")
+        # A non-sidecar json must never match the sweep pattern.
+        unrelated = wav_cache / "notes.json"
+        unrelated.write_text("do not touch")
+
+        stub = make_stub(tmp_path)
+        result, _ = run_renderer(cache_dir, stub, tmp_path)
+
+        assert result.returncode == 0, result.stderr
+        assert not orphan.exists()
+        assert not root_orphan.exists()
+        assert live_wav.exists()
+        assert live_sidecar.exists(), "sidecar with a live wav must survive"
+        assert unrelated.exists()
+
+    def test_dry_run_keeps_orphan_envelope_sidecars(self, tmp_path):
+        cache_dir = tmp_path / "cache"
+        cache_dir.mkdir()
+        (cache_dir / "cache_index.json").write_text(json.dumps({}))
+        wav_cache = cache_dir / "wav_cache"
+        wav_cache.mkdir()
+        orphan = wav_cache / "banter_1700000000000.wav.env.json"
+        orphan.write_text("{}")
+
+        stub = make_stub(tmp_path)
+        result, _ = run_renderer(cache_dir, stub, tmp_path, extra_args=["--dry-run"])
+
+        assert result.returncode == 0, result.stderr
+        assert orphan.exists()
+        assert "would remove orphan sidecar" in result.stderr
+
     def test_lock_held_by_another_process_exits_0_without_rendering(self, tmp_path):
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir()
@@ -242,3 +304,155 @@ class TestRenderSweep:
 
         assert result.returncode != 0
         assert invocations == []
+
+
+class TestFixedPhrases:
+    """Fixed phrases (ask-bird's set_mode lines) live in no cache index, so
+    the sweep must learn them from fixed_phrases.json — render them, and never
+    prune their stashed WAVs. Regression: before the manifest existed, every
+    sweep deleted the mode-flip WAVs speak_cached had stashed, so each mode
+    flip re-paid ~3s of synthesis.
+    """
+
+    def test_stashed_fixed_phrase_survives_prune_and_is_not_rerendered(self, tmp_path):
+        cache_dir = tmp_path / "cache"
+        cache_dir.mkdir()
+        (cache_dir / "cache_index.json").write_text(json.dumps({}))
+        tts_cache = cache_dir / "tts_cache"
+        tts_cache.mkdir()
+
+        phrase = "Night night."
+        manifest = tmp_path / "fixed.json"
+        manifest.write_text(json.dumps({"phrases": [phrase]}))
+
+        # Simulate what pool.sh stash_cached_wav leaves behind after a
+        # speak_cached miss: the wav plus its .txt sidecar.
+        h = text_hash(phrase)
+        (tts_cache / f"tts_{h}.wav").write_bytes(b"RIFFstashed")
+        (tts_cache / f"tts_{h}.txt").write_text(phrase)
+
+        stub = make_stub(tmp_path)
+        result, invocations = run_renderer(
+            cache_dir, stub, tmp_path,
+            extra_env={"NIGEL_FIXED_PHRASES": str(manifest)})
+
+        assert result.returncode == 0, result.stderr
+        assert invocations == []  # already cached — no re-render
+        assert (tts_cache / f"tts_{h}.wav").read_bytes() == b"RIFFstashed"
+        assert (tts_cache / f"tts_{h}.txt").exists()
+
+    def test_missing_fixed_phrase_is_rendered_by_sweep(self, tmp_path):
+        cache_dir = tmp_path / "cache"
+        cache_dir.mkdir()
+        (cache_dir / "cache_index.json").write_text(json.dumps({"q1": "Indexed text"}))
+
+        phrase = "Going quiet. Just watching."
+        manifest = tmp_path / "fixed.json"
+        manifest.write_text(json.dumps({"phrases": [phrase]}))
+
+        stub = make_stub(tmp_path)
+        result, invocations = run_renderer(
+            cache_dir, stub, tmp_path,
+            extra_env={"NIGEL_FIXED_PHRASES": str(manifest)})
+
+        assert result.returncode == 0, result.stderr
+        assert sorted(invocations) == sorted(["Indexed text", phrase])
+        tts_cache = cache_dir / "tts_cache"
+        h = text_hash(phrase)
+        assert (tts_cache / f"tts_{h}.wav").exists()
+        assert (tts_cache / f"tts_{h}.txt").read_text() == phrase
+
+    def test_default_manifest_is_the_one_next_to_the_script(self, tmp_path):
+        """Without NIGEL_FIXED_PHRASES, the renderer must pick up
+        bin/fixed_phrases.json colocated with the script — this is the
+        deployment contract (both files are cp'd to ~/.local/bin together).
+        """
+        cache_dir = tmp_path / "cache"
+        cache_dir.mkdir()
+        (cache_dir / "cache_index.json").write_text(json.dumps({}))
+
+        repo_phrases = json.loads(FIXED_PHRASES_MANIFEST.read_text())["phrases"]
+        assert repo_phrases  # manifest must not be empty
+
+        stub = make_stub(tmp_path)
+        env = {
+            **os.environ,
+            "NIGEL_VOICE_BIN": str(stub),
+            "STUB_LOG": str(tmp_path / "stub_invocations.log"),
+            "NIGEL_REPO": str(tmp_path / "no-such-repo"),
+        }
+        env.pop("NIGEL_FIXED_PHRASES", None)
+        result = subprocess.run(
+            [sys.executable, str(RENDER_SCRIPT), "--cache-dir", str(cache_dir)],
+            env=env, capture_output=True, text=True, timeout=30,
+        )
+        log = tmp_path / "stub_invocations.log"
+        invocations = log.read_text().splitlines() if log.exists() else []
+
+        assert result.returncode == 0, result.stderr
+        assert sorted(invocations) == sorted(repo_phrases)
+
+    def test_malformed_manifest_is_nonfatal(self, tmp_path):
+        cache_dir = tmp_path / "cache"
+        cache_dir.mkdir()
+        (cache_dir / "cache_index.json").write_text(json.dumps({"q1": "Still works"}))
+
+        manifest = tmp_path / "fixed.json"
+        manifest.write_text("not json{")
+
+        stub = make_stub(tmp_path)
+        result, invocations = run_renderer(
+            cache_dir, stub, tmp_path,
+            extra_env={"NIGEL_FIXED_PHRASES": str(manifest)})
+
+        assert result.returncode == 0, result.stderr
+        assert invocations == ["Still works"]
+
+    def test_manifest_matches_ask_bird_literal_speak_cached_phrases(self):
+        """Drift pin: every literal phrase ask-bird hands to speak_cached
+        (i.e. hard-coded, not a "$VAR") must be listed in the manifest, or a
+        newly added fixed phrase would silently regress to prune-and-repay.
+        """
+        source = ASK_BIRD.read_text()
+        literals = re.findall(r'speak_cached\s+"([^"$]+)"', source)
+        assert literals, "expected ask-bird to contain literal speak_cached phrases"
+
+        manifest_phrases = set(json.loads(FIXED_PHRASES_MANIFEST.read_text())["phrases"])
+        missing = [p for p in literals if p not in manifest_phrases]
+        assert not missing, (
+            f"literal speak_cached phrases in bin/ask-bird missing from "
+            f"bin/fixed_phrases.json: {missing}")
+
+
+@pytest.mark.skipif(shutil.which("sha256sum") is None,
+                    reason="sha256sum not on PATH (pool.sh requires it)")
+class TestBashPythonHashContract:
+    """The content-addressed path is computed independently by bash
+    (pool.sh cached_wav_for) and python (render_cache_wavs.text_hash).
+    Run the real bash function and pin the two implementations together —
+    a divergence would silently split the cache into never-hitting halves.
+    """
+
+    CASES = [
+        "Hello world",
+        "Right then. Back in business.",
+        "It's five o'clock somewhere",           # apostrophe
+        "Crème brûlée — «déjà vu» ☺",            # unicode, multibyte utf-8
+        "line one\nline two",                     # embedded newline
+        "  leading and trailing spaces  ",        # must NOT be trimmed
+        "ends.with.dots.but.not.wav",
+    ]
+
+    def test_bash_cached_wav_for_matches_python_text_hash(self):
+        for text in self.CASES:
+            result = subprocess.run(
+                ["bash", "-c", 'source "$1" && cached_wav_for "$2"',
+                 "bash", str(POOL_SH), text],
+                env={**os.environ, "CACHED_TTS_DIR": "/ttsdir"},
+                capture_output=True, text=True, timeout=10,
+            )
+            assert result.returncode == 0, result.stderr
+            expected = f"/ttsdir/tts_{text_hash(text)}.wav"
+            assert result.stdout.strip() == expected, (
+                f"bash/python hash mismatch for {text!r}: "
+                f"bash={result.stdout.strip()} python={expected}")

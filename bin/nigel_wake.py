@@ -439,8 +439,15 @@ def _keyterm_params(index_path=None):
     terms = list(CANON_KEYTERMS)
     try:
         with open(index_path or CACHE_INDEX_PATH) as f:
-            terms.extend(json.load(f))
-    except (OSError, ValueError):
+            loaded = json.load(f)
+        # Shape-check valid-but-wrong JSON: a bare string would extend()
+        # per-character garbage into the 100-term budget, and a scalar's
+        # TypeError would escape this fail-open into transcribe_stream's
+        # broad except — every capture "didn't catch anything" until the
+        # file is fixed. Only dict/list shapes carry drink names.
+        if isinstance(loaded, (dict, list)):
+            terms.extend(loaded)
+    except (OSError, ValueError, TypeError):
         pass
     seen, deduped = set(), []
     for term in terms:
@@ -747,9 +754,17 @@ def detection_loop(stream, detector, gate, on_wake, running=None, busy=None):
     # MOST RECENT cap..2x-cap of audio — a stop-at-cap tap would have
     # recorded the wrong window by the time an intermittent bug recurs.
     tap = None
+    tap_max = 256 * 10**6
     tap_path = os.environ.get("NIGEL_WAKE_TAP")
-    tap_max = int(float(os.environ.get("NIGEL_WAKE_TAP_MAX_MB", "256")) * 1e6)
     if tap_path:
+        # Parsed only when the tap is on, and never fatally: a malformed
+        # override from a systemd drop-in must not kill wake listening —
+        # worst case the tap just runs with the default cap.
+        try:
+            tap_max = int(
+                float(os.environ.get("NIGEL_WAKE_TAP_MAX_MB", "256")) * 1e6)
+        except ValueError:
+            say(f"  [tap: bad NIGEL_WAKE_TAP_MAX_MB, using {tap_max} bytes]")
         tap = open(tap_path, "ab")
         say(f"  [tap: writing consumed audio to {tap_path}]")
     while running is None or running():

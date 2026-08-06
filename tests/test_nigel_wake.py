@@ -295,7 +295,10 @@ class TestEnsureAwake:
 
 class TestHandleWake:
     def test_orchestration_order_and_flush(self, wake, monkeypatch):
+        """No sound before capture; cue up first, chirp only after capture."""
         events = []
+        monkeypatch.setattr(wake, "start_listening_cue",
+                            lambda: events.append("cue"))
         monkeypatch.setattr(wake, "play_chirp", lambda: events.append("chirp"))
         monkeypatch.setattr(wake, "ensure_awake", lambda: events.append("mode"))
         monkeypatch.setattr(wake, "transcribe_stream",
@@ -308,10 +311,13 @@ class TestHandleWake:
                 events.append("flush")
 
         wake.handle_wake(S(), "dgkey")
-        assert events == ["chirp", "mode", "stt", "ask:mai tai?", "flush"]
+        assert events == ["cue", "mode", "stt", "ask:mai tai?", "flush"]
+        assert "chirp" not in events, \
+            "an ack chirp on success steps on cache-hit answers (~0.4s)"
 
     def test_empty_transcript_skips_ask_bird(self, wake, monkeypatch):
         events = []
+        monkeypatch.setattr(wake, "start_listening_cue", lambda: None)
         monkeypatch.setattr(wake, "play_chirp", lambda: None)
         monkeypatch.setattr(wake, "ensure_awake", lambda: None)
         monkeypatch.setattr(wake, "transcribe_stream", lambda s, k: None)
@@ -325,11 +331,14 @@ class TestHandleWake:
         wake.handle_wake(S(), "dgkey")
         assert events == ["flush"]
 
-    def test_empty_transcript_plays_apologetic_chirp(self, wake, monkeypatch):
-        """Heard the wake but not the query -> chirp again as an ack."""
-        chirp_calls = []
+    def test_empty_transcript_still_chirps_once(self, wake, monkeypatch):
+        """Heard the wake but not the query -> the post-capture chirp still
+        plays, once, as a "huh?"."""
+        events = []
+        monkeypatch.setattr(wake, "start_listening_cue",
+                            lambda: events.append("cue"))
         monkeypatch.setattr(wake, "play_chirp",
-                            lambda: chirp_calls.append(1))
+                            lambda: events.append("chirp"))
         monkeypatch.setattr(wake, "ensure_awake", lambda: None)
         monkeypatch.setattr(wake, "transcribe_stream", lambda s, k: None)
         monkeypatch.setattr(wake, "dispatch_ask_bird", lambda t: None)
@@ -339,8 +348,8 @@ class TestHandleWake:
                 pass
 
         wake.handle_wake(S(), "dgkey")
-        # Once for the wake ack, once more for "didn't catch anything".
-        assert len(chirp_calls) == 2
+        assert events.count("chirp") == 1
+        assert events.count("cue") == 1
 
 
 class FakeDetector:
@@ -398,6 +407,21 @@ class TestDetectionLoop:
                             lambda: fired.append(1),
                             running=lambda: bool(stream.data))
         assert fired == []
+
+    def test_tap_rotates_at_cap_keeping_recent_audio(self, wake, monkeypatch,
+                                                     tmp_path):
+        """The debug tap is a ring: at the cap it rotates to .old and
+        restarts, so an unattended tap holds the most recent audio."""
+        tap = tmp_path / "tap.raw"
+        monkeypatch.setenv("NIGEL_WAKE_TAP", str(tap))
+        monkeypatch.setenv("NIGEL_WAKE_TAP_MAX_MB", "0.00001")  # ~10 bytes
+        stream = self._stream(
+            wake, [b"\x00" * wake.DETECT_FRAME_BYTES] * 3)
+        wake.detection_loop(stream, FakeDetector(), FakeGate(), lambda: None,
+                            running=lambda: bool(stream.data))
+        assert (tmp_path / "tap.raw.old").exists()
+        assert tap.exists()
+        assert tap.stat().st_size <= wake.DETECT_FRAME_BYTES
 
     def test_short_reads_accumulate_to_frames(self, wake):
         half = wake.DETECT_FRAME_BYTES // 2
@@ -1244,7 +1268,7 @@ class TestHandleWakeAsync:
     """handle_wake hands the answer to the worker and returns immediately."""
 
     def _quiet(self, wake, monkeypatch):
-        for fn in ("play_chirp", "start_body_animation", "ensure_awake"):
+        for fn in ("play_chirp", "start_listening_cue", "ensure_awake"):
             monkeypatch.setattr(wake, fn, lambda *a, **k: None)
 
     def test_dispatch_goes_through_worker(self, wake, monkeypatch):
@@ -1305,3 +1329,46 @@ class TestHandleWakeAsync:
         stream = types.SimpleNamespace(flush=lambda: None)
         wake.handle_wake(stream, "dg-key")
         assert events == ["ask:hello", "stop_anim"]
+
+
+class TestKeytermParams:
+    """_keyterm_params: nova-3 keyterm prompting from cache index + canon."""
+
+    def test_merges_index_keys_with_canon_terms(self, wake, tmp_path):
+        index = tmp_path / "cache_index.json"
+        index.write_text(json.dumps({"rum barrel": "x", "jungle bird": "y"}))
+        params = wake._keyterm_params(index_path=str(index))
+        assert "&keyterm=rum%20barrel" in params
+        assert "&keyterm=jungle%20bird" in params
+        assert "&keyterm=Don%20the%20Beachcomber" in params
+
+    def test_dedupes_case_insensitively_keeping_first(self, wake, tmp_path):
+        index = tmp_path / "cache_index.json"
+        # "trader vic" collides with canon "Trader Vic"; canon spelling wins
+        index.write_text(json.dumps({"trader vic": "x"}))
+        params = wake._keyterm_params(index_path=str(index))
+        assert params.count("keyterm=Trader%20Vic") == 1
+        assert "keyterm=trader%20vic" not in params
+
+    def test_fail_open_on_missing_index(self, wake, tmp_path):
+        params = wake._keyterm_params(index_path=str(tmp_path / "nope.json"))
+        assert "&keyterm=Don%20the%20Beachcomber" in params
+
+    def test_fail_open_on_corrupt_index(self, wake, tmp_path):
+        index = tmp_path / "cache_index.json"
+        index.write_text("{not json")
+        params = wake._keyterm_params(index_path=str(index))
+        assert "&keyterm=Don%20the%20Beachcomber" in params
+
+    def test_caps_at_deepgram_limit(self, wake, tmp_path):
+        index = tmp_path / "cache_index.json"
+        index.write_text(json.dumps({f"drink {i}": "x" for i in range(200)}))
+        params = wake._keyterm_params(index_path=str(index))
+        assert params.count("&keyterm=") == wake.MAX_KEYTERMS
+
+    def test_skips_blank_keys(self, wake, tmp_path):
+        index = tmp_path / "cache_index.json"
+        index.write_text(json.dumps({"  ": "x", "mai tai": "y"}))
+        params = wake._keyterm_params(index_path=str(index))
+        assert "keyterm=&" not in params
+        assert "&keyterm=mai%20tai" in params

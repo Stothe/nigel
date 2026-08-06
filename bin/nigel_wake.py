@@ -28,6 +28,7 @@ import threading
 import time
 import wave
 import queue as queue_mod
+import urllib.parse
 import urllib.request
 
 import numpy as np
@@ -71,6 +72,43 @@ SHERPA_MODEL_TARBALL = (
     "https://github.com/k2-fsa/sherpa-onnx/releases "
     "(kws-models asset "
     "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2)")
+
+# Deepgram nova-3 keyterm prompting: without it, tiki vocabulary loses to
+# common-English priors ("rum barrel" -> "run, Carol", "Navy Grog" ->
+# "Navy Brock", "Donn" -> "Dawn"). The drink cache index is the canonical
+# list of drink names Nigel can answer instantly, so its keys ARE the boost
+# list; CANON_KEYTERMS adds the proper nouns the tiki-chatter lore speaks
+# in. nova-3 accepts at most 100 keyterm params per request.
+CACHE_INDEX_PATH = os.path.expanduser("~/.nigel_cache/cache_index.json")
+CANON_KEYTERMS = (
+    "Don the Beachcomber",
+    "Donn Beach",
+    "Trader Vic",
+    "Victor Bergeron",
+    "Stephen Crane",
+    "Mai-Kai",
+    "Kahiki",
+    "Kalapu Atoll",
+    "tiki",
+    "orgeat",
+    "falernum",
+    "demerara rum",
+    # Donn/Vic-era classics NOT in the drink cache index (yet) — spoken
+    # often enough at the bar to earn a standing boost.
+    "Navy Grog",
+    "Three Dots and a Dash",
+    "Missionary's Downfall",
+    "Pearl Diver",
+    "Fog Cutter",
+    "Scorpion",
+    "Hurricane",
+    "Singapore Sling",
+    "Suffering Bastard",
+    "Test Pilot",
+    "Saturn",
+    "Chief Lapu Lapu",
+)
+MAX_KEYTERMS = 100
 
 
 def say(msg):
@@ -370,27 +408,49 @@ def ensure_awake():
         api_post("/nigel/mode?mode=awake", timeout=3)
 
 
-def start_body_animation(seconds=30):
-    """Body movement from the instant the wake word lands.
-
-    Without this the bird stands statue-still from the ack chirp until the
-    first clip plays — the whole capture + dispatch window. The API-side
-    animation stops on its own the moment any playback starts (playback runs
-    its own talking-body loop). Threaded fire-and-forget so a slow API can't
-    delay the start of capture.
-    """
-    threading.Thread(
-        target=api_post,
-        args=(f"/nigel/body/animate?seconds={seconds}",),
-        kwargs={"timeout": 3},
-        daemon=True).start()
-
-
 def stop_body_animation():
     """End the wake-time animation early (failed capture, silent dispatch)."""
     threading.Thread(
         target=api_post, args=("/nigel/body/stop",),
         kwargs={"timeout": 3}, daemon=True).start()
+
+
+def start_listening_cue():
+    """Silent "I'm listening" cue — currently a crisp double blink.
+
+    Replaces the pre-capture chirp: the ack sound played through the same
+    puck that owns the mic and masked the opening words of one-breath
+    questions. What the cue looks like is the API's business (see
+    /nigel/listen/start); this only signals that capture is beginning.
+    Threaded fire-and-forget so a slow API can't delay the capture.
+    """
+    threading.Thread(
+        target=api_post, args=("/nigel/listen/start",),
+        kwargs={"timeout": 5}, daemon=True).start()
+
+
+def _keyterm_params(index_path=None):
+    """Repeated &keyterm= URL params for nova-3 keyterm prompting.
+
+    Reads the drink cache index fresh each capture so newly cached drinks
+    are boosted without a service restart. Fail-open: a missing or corrupt
+    index just means the canon terms alone (never a failed capture).
+    """
+    terms = list(CANON_KEYTERMS)
+    try:
+        with open(index_path or CACHE_INDEX_PATH) as f:
+            terms.extend(json.load(f))
+    except (OSError, ValueError):
+        pass
+    seen, deduped = set(), []
+    for term in terms:
+        term = str(term).strip()
+        key = term.lower()
+        if term and key not in seen:
+            seen.add(key)
+            deduped.append(term)
+    return "".join(
+        f"&keyterm={urllib.parse.quote(t)}" for t in deduped[:MAX_KEYTERMS])
 
 
 async def _transcribe_ws(stream, dg_key, max_rec):
@@ -401,7 +461,8 @@ async def _transcribe_ws(stream, dg_key, max_rec):
            # live capture ran the full 20s because speech_final never came.
            # Interim partials stream in but recv() only collects finals.
            f"&channels=1&smart_format=true&interim_results=true"
-           f"&endpointing=2000&utterance_end_ms=2000")
+           f"&endpointing=2000&utterance_end_ms=2000"
+           f"{_keyterm_params()}")
     results = []
     slicer = FrameSlicer(DG_CHUNK_BYTES)
     done = asyncio.Event()
@@ -581,13 +642,15 @@ class AnswerWorker:
 
 def handle_wake(stream, dg_key, worker=None):
     say("(wake!)")
-    play_chirp()
-    start_body_animation()
+    start_listening_cue()
     ensure_awake()
     say("(capturing)")
     t_cap = time.time()
     text = transcribe_stream(stream, dg_key)
     say(f"  cap={time.time() - t_cap:.1f}s")
+    # No chirp on success: cache hits start speaking in ~0.4s and the ack
+    # stepped all over the answer. The double blink already acknowledged the
+    # wake; a caught question is acknowledged by the answer itself.
     if text:
         say(f'  "{text}"')
         if worker is not None and worker.start(text):
@@ -599,6 +662,9 @@ def handle_wake(stream, dg_key, worker=None):
         dispatch_ask_bird(text)
     else:
         say("  (didn't catch anything)")
+        # Nothing is about to play, so the "huh?" chirp can't step on an
+        # answer — and without it a missed capture is indistinguishable
+        # from being ignored.
         play_chirp()
     # Either the interaction is over or nothing was heard — in both cases the
     # animation must not keep running out its clock.
@@ -676,8 +742,13 @@ def detection_loop(stream, detector, gate, on_wake, running=None, busy=None):
     slicer = FrameSlicer(DETECT_FRAME_BYTES)
     # Debug tap: NIGEL_WAKE_TAP=/path appends every raw chunk this loop
     # consumes — ground truth for "what did the detector actually hear".
+    # Ring semantics via NIGEL_WAKE_TAP_MAX_MB (default 256): at the cap the
+    # file rotates to <path>.old and restarts, so an unattended tap holds the
+    # MOST RECENT cap..2x-cap of audio — a stop-at-cap tap would have
+    # recorded the wrong window by the time an intermittent bug recurs.
     tap = None
     tap_path = os.environ.get("NIGEL_WAKE_TAP")
+    tap_max = int(float(os.environ.get("NIGEL_WAKE_TAP_MAX_MB", "256")) * 1e6)
     if tap_path:
         tap = open(tap_path, "ab")
         say(f"  [tap: writing consumed audio to {tap_path}]")
@@ -698,6 +769,10 @@ def detection_loop(stream, detector, gate, on_wake, running=None, busy=None):
         if tap:
             tap.write(raw)
             tap.flush()
+            if tap.tell() > tap_max:
+                tap.close()
+                os.replace(tap_path, tap_path + ".old")
+                tap = open(tap_path, "ab")
         for frame in slicer.feed(raw):
             pcm = np.frombuffer(amplify_audio(frame, DETECT_GAIN),
                                 dtype=np.int16)

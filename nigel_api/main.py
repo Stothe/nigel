@@ -1015,6 +1015,32 @@ async def body_stop():
     return {"stopped": True}
 
 
+# ── Listening cue ──
+
+@app.post("/nigel/listen/start")
+async def listen_start():
+    """Silent "I'm listening" cue: a crisp double blink.
+
+    Replaces the wake listener's pre-capture chirp, which played through the
+    same puck that owns the mic and masked the opening words of one-breath
+    questions (see docs/superpowers/specs/2026-08-06-listening-cue-design.md).
+    A double blink because idle blinks are singles — the double reads as a
+    deliberate "roger", not ambient life. The wake script only signals
+    intent here; what the cue looks like is this endpoint's business, so it
+    can change without touching the wake service.
+    """
+    global _body_anim_task
+    if _body_anim_task and not _body_anim_task.done():
+        _body_anim_task.cancel()
+        try:
+            await _body_anim_task
+        except asyncio.CancelledError:
+            pass
+    _body_anim_task = None
+    status = await daemon_mgr.blink_eyes(255, count=2)
+    return {"listening": True, "cue": "double_blink", "status": status}
+
+
 # ── Beak Sync Test ──
 
 # /nigel/beak/test scans ~/.nigel_cache/wav_cache on every click to find a

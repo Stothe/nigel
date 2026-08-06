@@ -2,6 +2,7 @@
 import asyncio
 import collections
 import contextlib
+import json
 import random
 import logging
 import math
@@ -221,6 +222,80 @@ _ENVELOPE_CACHE_MAX = 8
 _envelope_cache: "collections.OrderedDict[tuple, tuple]" = collections.OrderedDict()
 
 
+# The in-memory LRU above dies with the process and holds only 8 entries, so
+# pre-rendered cache audio (drink recipes, pool banter) paid the full
+# per-sample pass again on the first play after every API restart or LRU
+# eviction — 1-2s of extra dead air on what should be an instant cache hit.
+# Sidecars fix that: the envelope is written to <wav>.env.json when first
+# computed (typically by the cache pre-renderer, off the critical path) and
+# loaded from disk ever after. Writes are restricted to wavs under this root
+# so one-shot /tmp renders don't leak sidecar files past their cleanup traps;
+# reads are attempted for any path (a stat miss is cheap). Env override
+# exists for tests and the pre-renderer, which run against scratch dirs.
+def _envelope_persist_root() -> str:
+    return os.path.expanduser(
+        os.environ.get("NIGEL_ENVELOPE_PERSIST_ROOT", "~/.nigel_cache"))
+
+
+def _envelope_sidecar_path(wav_path: str) -> str:
+    return wav_path + ".env.json"
+
+
+def _load_envelope_sidecar(wav_path: str, mtime_ns: int, pct: int,
+                           window_ms: int):
+    """Return (envelope, duration, rms_values) from the sidecar, or None.
+
+    Stale-by-construction guards: the stored mtime_ns must match the wav's
+    current one (a re-rendered file invalidates its sidecar exactly like it
+    invalidates the in-memory key), and the envelope parameters must match
+    (a nigel.conf threshold change must recompute, not serve stale booleans).
+    """
+    try:
+        with open(_envelope_sidecar_path(wav_path)) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if (data.get("v") != 1 or data.get("mtime_ns") != mtime_ns
+            or data.get("pct") != pct or data.get("window_ms") != window_ms):
+        return None
+    try:
+        envelope = [(float(ts), bool(state)) for ts, state in data["envelope"]]
+        duration = float(data["duration"])
+        rms_values = [float(r) for r in data["rms_values"]]
+    except (KeyError, TypeError, ValueError):
+        return None
+    return (envelope, duration, rms_values)
+
+
+def _save_envelope_sidecar(wav_path: str, mtime_ns: int, pct: int,
+                           window_ms: int, result) -> None:
+    """Best-effort atomic sidecar write; only for wavs under the persist root."""
+    root = os.path.abspath(_envelope_persist_root())
+    if not os.path.abspath(wav_path).startswith(root + os.sep):
+        return
+    envelope, duration, rms_values = result
+    sidecar = _envelope_sidecar_path(wav_path)
+    tmp = sidecar + ".tmp"
+    try:
+        with open(tmp, "w") as f:
+            json.dump({
+                "v": 1,
+                "mtime_ns": mtime_ns,
+                "pct": pct,
+                "window_ms": window_ms,
+                "duration": duration,
+                "envelope": [[ts, s] for ts, s in envelope],
+                "rms_values": rms_values,
+            }, f)
+        # replace, not rename-onto-maybe-missing: a concurrent writer racing
+        # us produces identical content, so last-write-wins is safe.
+        os.replace(tmp, sidecar)
+    except OSError as e:
+        logger.debug("envelope sidecar write skipped for %s: %s", wav_path, e)
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+
+
 def compute_envelope(wav_path: str, window_ms: int = WINDOW_MS,
                     pct: int = THRESHOLD_PCT):
     """Read a WAV once and return both the binary envelope and the magnitudes.
@@ -252,6 +327,15 @@ def compute_envelope(wav_path: str, window_ms: int = WINDOW_MS,
             # seconds.
             _envelope_cache.move_to_end(cache_key)
             envelope, duration, rms_values = cached
+            return list(envelope), duration, list(rms_values)
+        # Memory miss — try the disk sidecar before the per-sample pass, and
+        # promote a hit into the LRU so replays skip even the file read.
+        loaded = _load_envelope_sidecar(wav_path, mtime_ns, pct, window_ms)
+        if loaded is not None:
+            _envelope_cache[cache_key] = loaded
+            if len(_envelope_cache) > _ENVELOPE_CACHE_MAX:
+                _envelope_cache.popitem(last=False)
+            envelope, duration, rms_values = loaded
             return list(envelope), duration, list(rms_values)
 
     with wave.open(wav_path, "rb") as wf:
@@ -309,6 +393,7 @@ def compute_envelope(wav_path: str, window_ms: int = WINDOW_MS,
         _envelope_cache[cache_key] = result
         if len(_envelope_cache) > _ENVELOPE_CACHE_MAX:
             _envelope_cache.popitem(last=False)
+        _save_envelope_sidecar(wav_path, mtime_ns, pct, window_ms, result)
 
     # Return copies, not the cached lists themselves — a caller mutating its
     # envelope/rms_values must not corrupt what the next cache hit serves.

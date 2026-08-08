@@ -2,6 +2,24 @@
 
 > Dates below are UTC.
 
+## 2026-08-08 — WebUI: three collapsible sections, reorderable cards
+
+The dashboard's flat 16-card grid is now three collapsible sections —
+Status & General, Testing, Settings — with cards in a responsive grid
+(3 columns desktop, 2 on iPad, 1 on phones; the dense cards still span the
+full row). Every card has a header row with a drag handle and collapse
+chevron; reordering works within a section via vendored SortableJS 1.15.6
+(served locally, picked for reliable iPad touch drag). Card order and
+collapse state persist per browser in localStorage with a footer "reset
+layout" link. All card internals, element IDs, and JS handlers are
+unchanged.
+
+Also: the Mode card's Auto button now remembers the last selected schema.
+`active_schema` means "last selected" — `stop_auto()` no longer clears it,
+the schema editor no longer nulls it on save/delete, and with exactly one
+schema the button just uses it. The "No active auto schema" alert only
+appears when there are several schemas and none was ever picked.
+
 ## 2026-08-06 — Stalling banter: curated bits replace random pools
 
 The stalling phase made Nigel sound unhinged: `play_thinking` pulled every

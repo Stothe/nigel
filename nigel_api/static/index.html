@@ -457,6 +457,26 @@
     <div id="demo-state" class="muted" style="margin-top:8px;">idle</div>
   </div>
 
+  <div class="card" data-card-id="audio">
+    <div class="card-head">
+      <span class="drag-handle" title="Drag to reorder">⠿</span>
+      <h2>Audio</h2>
+      <span class="card-chevron">▾</span>
+    </div>
+    <div style="margin-bottom:4px;font-size:0.7rem;color:var(--text-muted);">Playback volume for routines and on-demand speech.</div>
+    <div class="tuning-section" style="margin-top:8px;">
+      <div class="tuning-row">
+        <span class="label">Volume</span>
+        <input id="bs-volume" type="range" min="0.0" max="1.0" step="0.05" value="0.6" style="flex:1">
+        <span id="bs-volume-val" style="min-width:48px;text-align:right;font-size:0.76rem;font-family:monospace;">0.60</span>
+      </div>
+      <div class="tuning-row" style="font-size:0.65rem;color:var(--text-muted);padding-left:16px;">
+        <span>0 = silent, 1.0 = full volume (macOS via afplay)</span>
+        <span id="bs-volume-saved" style="font-size:0.72rem;color:var(--green);margin-left:8px;display:none">✓ saved</span>
+      </div>
+    </div>
+  </div>
+
   <div class="card full-width" data-card-id="speak-n-spell">
     <div class="card-head">
       <span class="drag-handle" title="Drag to reorder">⠿</span>
@@ -583,26 +603,6 @@
       <summary style="cursor:pointer;font-size:0.75rem;color:var(--text-muted);">raw log</summary>
       <pre id="swt-log" style="font-size:0.7rem;white-space:pre-wrap;margin-top:4px;"></pre>
     </details>
-  </div>
-
-  <div class="card" data-card-id="audio">
-    <div class="card-head">
-      <span class="drag-handle" title="Drag to reorder">⠿</span>
-      <h2>Audio</h2>
-      <span class="card-chevron">▾</span>
-    </div>
-    <div style="margin-bottom:4px;font-size:0.7rem;color:var(--text-muted);">Playback volume for routines and on-demand speech.</div>
-    <div class="tuning-section" style="margin-top:8px;">
-      <div class="tuning-row">
-        <span class="label">Volume</span>
-        <input id="bs-volume" type="range" min="0.0" max="1.0" step="0.05" value="0.6" style="flex:1">
-        <span id="bs-volume-val" style="min-width:48px;text-align:right;font-size:0.76rem;font-family:monospace;">0.60</span>
-      </div>
-      <div class="tuning-row" style="font-size:0.65rem;color:var(--text-muted);padding-left:16px;">
-        <span>0 = silent, 1.0 = full volume (macOS via afplay)</span>
-        <span id="bs-volume-saved" style="font-size:0.72rem;color:var(--green);margin-left:8px;display:none">✓ saved</span>
-      </div>
-    </div>
   </div>
 
   <div class="card" data-card-id="beak-sync">

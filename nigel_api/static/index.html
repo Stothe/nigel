@@ -42,10 +42,59 @@
   }
   .grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+    grid-template-columns: repeat(3, 1fr);
     gap: 16px;
-    max-width: 1100px;
   }
+  @media (max-width: 1099px) {
+    .grid { grid-template-columns: repeat(2, 1fr); }
+  }
+  @media (max-width: 699px) {
+    .grid { grid-template-columns: 1fr; }
+  }
+
+  /* Sections */
+  .ui-section { max-width: 1100px; margin-bottom: 20px; }
+  .section-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+    padding: 4px 2px 8px;
+  }
+  .section-title { font-size: 0.95rem; font-weight: 700; letter-spacing: 0.02em; }
+  .section-chevron, .card-chevron {
+    color: var(--text-muted);
+    font-size: 0.8rem;
+    transition: transform 0.15s;
+  }
+  .ui-section.collapsed .section-chevron { transform: rotate(-90deg); }
+  .ui-section.collapsed .grid { display: none; }
+
+  /* Card header row: drag handle + title + collapse chevron */
+  .card-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+    margin-bottom: 12px;
+  }
+  .card-head h2 { margin-bottom: 0; flex: 1; }
+  .card.collapsed .card-head { margin-bottom: 0; }
+  .card.collapsed .card-chevron { transform: rotate(-90deg); }
+  /* Inline display styles on card children need the !important to lose. */
+  .card.collapsed > :not(.card-head) { display: none !important; }
+  .drag-handle {
+    cursor: grab;
+    color: var(--text-muted);
+    font-size: 0.9rem;
+    padding: 0 2px;
+    touch-action: none;
+  }
+  .sortable-ghost { opacity: 0.4; }
   .card {
     background: var(--surface);
     border: 1px solid var(--border);
@@ -304,11 +353,19 @@
 <h1 style="font-size:20px; font-weight:700;">🦜 Nigel</h1>
 <div class="subtitle" style="font-size:13px;">Nigel API &middot; v0.1.0 &middot; <span id="uptime">--</span> uptime &middot; <em>Kalapu Atoll</em></div>
 
-<div class="grid">
+<section class="ui-section" data-section-id="general">
+  <div class="section-head">
+    <span class="section-chevron">▾</span>
+    <h2 class="section-title">Status &amp; General</h2>
+  </div>
+  <div class="grid">
 
-  <!-- Status -->
-  <div class="card">
-    <h2>Status <span class="refresh-text" onclick="refreshStatus()">↻ refresh</span></h2>
+  <div class="card" data-card-id="status">
+    <div class="card-head">
+      <span class="drag-handle" title="Drag to reorder">⠿</span>
+      <h2>Status <span class="refresh-text" onclick="refreshStatus()">↻ refresh</span></h2>
+      <span class="card-chevron">▾</span>
+    </div>
     <div class="status-row">
       <span class="label">ESP32</span>
       <span id="esp32-status"><span class="status-dot offline"></span>checking...</span>
@@ -335,9 +392,12 @@
     </div>
   </div>
 
-  <!-- Mode -->
-  <div class="card">
-    <h2>Mode</h2>
+  <div class="card" data-card-id="mode">
+    <div class="card-head">
+      <span class="drag-handle" title="Drag to reorder">⠿</span>
+      <h2>Mode</h2>
+      <span class="card-chevron">▾</span>
+    </div>
     <div class="mode-buttons" id="mode-buttons">
       <button class="mode-btn" data-mode="awake">Awake</button>
       <button class="mode-btn" data-mode="idle">Idle</button>
@@ -350,26 +410,12 @@
     </div>
   </div>
 
-  <!-- Eyes -->
-  <div class="card">
-    <h2>Eyes</h2>
-    <div class="motor-row">
-      <button onclick="eyeBlink()">😉 Blink</button>
-      <span class="label" style="min-width:auto">pwm</span>
-      <input class="motor-pwm" id="eye-blink-pwm" type="number" value="150" min="60" max="255" title="150 = reliable full blink; 80–140 = slow band; 255 overshoots (momentum)">
-      <span class="label" style="min-width:auto">×</span>
-      <input class="motor-pwm" id="eye-blink-count" type="number" value="1" min="1" max="5" title="counted cycles">
+  <div class="card full-width" data-card-id="ask-nigel">
+    <div class="card-head">
+      <span class="drag-handle" title="Drag to reorder">⠿</span>
+      <h2>Ask Nigel</h2>
+      <span class="card-chevron">▾</span>
     </div>
-    <div class="motor-row" style="margin-top:6px;">
-      <button onclick="eyesSquint()" title="switch-referenced sleepy squint: closed contact triggered then cleared — the next blink resets it">Squint</button>
-      <button onclick="eyesOpen()">Open</button>
-    </div>
-    <span id="eyes-status" style="font-size:0.72rem;color:var(--text-muted);display:block;margin-top:6px;"></span>
-  </div>
-
-  <!-- Ask -->
-  <div class="card full-width">
-    <h2>Ask Nigel</h2>
     <div class="ask-input-row">
       <input id="ask-input" type="text" placeholder="What is a mai tai?" autofocus>
       <button id="ask-btn" onclick="askNigel()">Ask</button>
@@ -377,9 +423,66 @@
     <div class="response-box" id="response-box"></div>
   </div>
 
-  <!-- Speak n Spell -->
-  <div class="card full-width">
-    <h2>Speak n Spell</h2>
+  <div class="card" data-card-id="run-routine">
+    <div class="card-head">
+      <span class="drag-handle" title="Drag to reorder">⠿</span>
+      <h2>Run Routine</h2>
+      <span class="card-chevron">▾</span>
+    </div>
+    <div style="margin-bottom:8px;font-size:0.7rem;color:var(--text-muted);">Trigger any routine on demand. Click Run to fire — fire-and-forget, safe to click again immediately.</div>
+    <div style="display:flex;gap:6px;align-items:center;">
+      <select id="routine-select" style="flex:1;padding:6px 8px;font-size:0.85rem;border:1px solid var(--border);border-radius:4px;background:var(--surface);"></select>
+      <button class="btn" onclick="runRoutine()" style="flex:0 0 auto;width:auto;">▶ Run</button>
+    </div>
+    <span id="routine-status" style="font-size:0.72rem;color:var(--text-muted);display:block;margin-top:6px;"></span>
+  </div>
+
+  <div class="card" data-card-id="demo">
+    <div class="card-head">
+      <span class="drag-handle" title="Drag to reorder">⠿</span>
+      <h2>Demo</h2>
+      <span class="card-chevron">▾</span>
+    </div>
+    <div class="motor-row">
+      <select id="demo-select" style="flex:1 1 auto; min-width:0;"></select>
+      <button id="demo-play" onclick="playDemo()">▶ Play</button>
+      <button id="demo-stop" onclick="stopDemo()">■ Stop</button>
+    </div>
+    <div class="motor-row" style="margin-top:6px;">
+      <label style="font-size:0.78rem;color:var(--text-muted);display:flex;align-items:center;gap:5px;">
+        <input type="checkbox" id="demo-gestures" checked> body gestures
+      </label>
+      <button onclick="homeBody()" title="Gestures need a known cam position">⌂ Home body</button>
+    </div>
+    <div id="demo-state" class="muted" style="margin-top:8px;">idle</div>
+  </div>
+
+  <div class="card" data-card-id="audio">
+    <div class="card-head">
+      <span class="drag-handle" title="Drag to reorder">⠿</span>
+      <h2>Audio</h2>
+      <span class="card-chevron">▾</span>
+    </div>
+    <div style="margin-bottom:4px;font-size:0.7rem;color:var(--text-muted);">Playback volume for routines and on-demand speech.</div>
+    <div class="tuning-section" style="margin-top:8px;">
+      <div class="tuning-row">
+        <span class="label">Volume</span>
+        <input id="bs-volume" type="range" min="0.0" max="1.0" step="0.05" value="0.6" style="flex:1">
+        <span id="bs-volume-val" style="min-width:48px;text-align:right;font-size:0.76rem;font-family:monospace;">0.60</span>
+      </div>
+      <div class="tuning-row" style="font-size:0.65rem;color:var(--text-muted);padding-left:16px;">
+        <span>0 = silent, 1.0 = full volume (macOS via afplay)</span>
+        <span id="bs-volume-saved" style="font-size:0.72rem;color:var(--green);margin-left:8px;display:none">✓ saved</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="card full-width" data-card-id="speak-n-spell">
+    <div class="card-head">
+      <span class="drag-handle" title="Drag to reorder">⠿</span>
+      <h2>Speak n Spell</h2>
+      <span class="card-chevron">▾</span>
+    </div>
     <div style="margin-bottom:6px;font-size:0.7rem;color:var(--text-muted);">
       Type or paste text for Nigel to say verbatim — no LLM, no lookup.
     </div>
@@ -394,9 +497,42 @@
     <div id="spell-status" style="margin-top:8px;font-size:0.72rem;color:var(--text-muted);"></div>
   </div>
 
-  <!-- Motor -->
-  <div class="card">
-    <h2>Gestures</h2>
+  </div>
+</section>
+
+<section class="ui-section" data-section-id="testing">
+  <div class="section-head">
+    <span class="section-chevron">▾</span>
+    <h2 class="section-title">Testing</h2>
+  </div>
+  <div class="grid">
+
+  <div class="card" data-card-id="eyes">
+    <div class="card-head">
+      <span class="drag-handle" title="Drag to reorder">⠿</span>
+      <h2>Eyes</h2>
+      <span class="card-chevron">▾</span>
+    </div>
+    <div class="motor-row">
+      <button onclick="eyeBlink()">😉 Blink</button>
+      <span class="label" style="min-width:auto">pwm</span>
+      <input class="motor-pwm" id="eye-blink-pwm" type="number" value="150" min="60" max="255" title="150 = reliable full blink; 80–140 = slow band; 255 overshoots (momentum)">
+      <span class="label" style="min-width:auto">×</span>
+      <input class="motor-pwm" id="eye-blink-count" type="number" value="1" min="1" max="5" title="counted cycles">
+    </div>
+    <div class="motor-row" style="margin-top:6px;">
+      <button onclick="eyesSquint()" title="switch-referenced sleepy squint: closed contact triggered then cleared — the next blink resets it">Squint</button>
+      <button onclick="eyesOpen()">Open</button>
+    </div>
+    <span id="eyes-status" style="font-size:0.72rem;color:var(--text-muted);display:block;margin-top:6px;"></span>
+  </div>
+
+  <div class="card" data-card-id="gestures">
+    <div class="card-head">
+      <span class="drag-handle" title="Drag to reorder">⠿</span>
+      <h2>Gestures</h2>
+      <span class="card-chevron">▾</span>
+    </div>
     <div class="motor-row">
       <button onclick="gesture('flourish')">Flourish</button>
       <button onclick="gesture('bow')">Bow</button>
@@ -432,9 +568,12 @@
     <span id="gesture-status" style="font-size:0.72rem;color:var(--text-muted);display:block;margin-top:6px;"></span>
   </div>
 
-  <!-- Motor -->
-  <div class="card">
-    <h2>Motor Test</h2>
+  <div class="card" data-card-id="motor-test">
+    <div class="card-head">
+      <span class="drag-handle" title="Drag to reorder">⠿</span>
+      <h2>Motor Test</h2>
+      <span class="card-chevron">▾</span>
+    </div>
     <div class="motor-row">
       <span>Body</span>
       <button onclick="motor(1,'forward')">Fwd</button>
@@ -450,9 +589,12 @@
     <button class="stop-btn" onclick="emergencyStop()">EMERGENCY STOP</button>
   </div>
 
-  <!-- Switch Test -->
-  <div class="card">
-    <h2>Switch Test</h2>
+  <div class="card" data-card-id="switch-test">
+    <div class="card-head">
+      <span class="drag-handle" title="Drag to reorder">⠿</span>
+      <h2>Switch Test</h2>
+      <span class="card-chevron">▾</span>
+    </div>
     <button id="swt-run" onclick="runSwitchTest()">Run Switch Test</button>
     <div class="muted" style="font-size:0.75rem;margin-top:4px;">Runs the eye and body motors for ~20 s.</div>
     <div id="swt-state" class="muted" style="margin-top:8px;">idle</div>
@@ -463,26 +605,12 @@
     </details>
   </div>
 
-  <!-- Demo playback -->
-  <div class="card">
-    <h2>Demo</h2>
-    <div class="motor-row">
-      <select id="demo-select" style="flex:1 1 auto; min-width:0;"></select>
-      <button id="demo-play" onclick="playDemo()">▶ Play</button>
-      <button id="demo-stop" onclick="stopDemo()">■ Stop</button>
+  <div class="card" data-card-id="beak-sync">
+    <div class="card-head">
+      <span class="drag-handle" title="Drag to reorder">⠿</span>
+      <h2>Beak Sync</h2>
+      <span class="card-chevron">▾</span>
     </div>
-    <div class="motor-row" style="margin-top:6px;">
-      <label style="font-size:0.78rem;color:var(--text-muted);display:flex;align-items:center;gap:5px;">
-        <input type="checkbox" id="demo-gestures" checked> body gestures
-      </label>
-      <button onclick="homeBody()" title="Gestures need a known cam position">⌂ Home body</button>
-    </div>
-    <div id="demo-state" class="muted" style="margin-top:8px;">idle</div>
-  </div>
-
-  <!-- Beak Sync -->
-  <div class="card">
-    <h2>Beak Sync</h2>
     <div style="margin-bottom:6px;font-size:0.7rem;color:var(--text-muted);">
       Save, then hit Play above to hear the result.
     </div>
@@ -579,9 +707,22 @@
     </div>
   </div>
 
-  <!-- Config -->
-  <div class="card">
-    <h2>Config</h2>
+  </div>
+</section>
+
+<section class="ui-section" data-section-id="settings">
+  <div class="section-head">
+    <span class="section-chevron">▾</span>
+    <h2 class="section-title">Settings</h2>
+  </div>
+  <div class="grid">
+
+  <div class="card" data-card-id="config">
+    <div class="card-head">
+      <span class="drag-handle" title="Drag to reorder">⠿</span>
+      <h2>Config</h2>
+      <span class="card-chevron">▾</span>
+    </div>
     <div class="config-field">
       <span class="key">idle timeout (min)</span>
       <input id="cfg-idle-timeout" type="number" value="240">
@@ -596,26 +737,12 @@
     </div>
   </div>
 
-  <!-- Audio -->
-  <div class="card">
-    <h2>Audio</h2>
-    <div style="margin-bottom:4px;font-size:0.7rem;color:var(--text-muted);">Playback volume for routines and on-demand speech.</div>
-    <div class="tuning-section" style="margin-top:8px;">
-      <div class="tuning-row">
-        <span class="label">Volume</span>
-        <input id="bs-volume" type="range" min="0.0" max="1.0" step="0.05" value="0.6" style="flex:1">
-        <span id="bs-volume-val" style="min-width:48px;text-align:right;font-size:0.76rem;font-family:monospace;">0.60</span>
-      </div>
-      <div class="tuning-row" style="font-size:0.65rem;color:var(--text-muted);padding-left:16px;">
-        <span>0 = silent, 1.0 = full volume (macOS via afplay)</span>
-        <span id="bs-volume-saved" style="font-size:0.72rem;color:var(--green);margin-left:8px;display:none">✓ saved</span>
-      </div>
+  <div class="card" data-card-id="talking-body">
+    <div class="card-head">
+      <span class="drag-handle" title="Drag to reorder">⠿</span>
+      <h2>Talking Body</h2>
+      <span class="card-chevron">▾</span>
     </div>
-  </div>
-
-  <!-- Talking Body -->
-  <div class="card">
-    <h2>Talking Body</h2>
     <div style="margin-bottom:8px;font-size:0.7rem;color:var(--text-muted);">
       Body gestures while Nigel speaks (motor1 — independent of beak sync).
       Save, then Test to preview without playing audio.
@@ -638,20 +765,12 @@
     </div>
   </div>
 
-  <!-- Run Routine -->
-  <div class="card">
-    <h2>Run Routine</h2>
-    <div style="margin-bottom:8px;font-size:0.7rem;color:var(--text-muted);">Trigger any routine on demand. Click Run to fire — fire-and-forget, safe to click again immediately.</div>
-    <div style="display:flex;gap:6px;align-items:center;">
-      <select id="routine-select" style="flex:1;padding:6px 8px;font-size:0.85rem;border:1px solid var(--border);border-radius:4px;background:var(--surface);"></select>
-      <button class="btn" onclick="runRoutine()" style="flex:0 0 auto;">▶ Run</button>
+  <div class="card full-width" data-card-id="daemon-tuning">
+    <div class="card-head">
+      <span class="drag-handle" title="Drag to reorder">⠿</span>
+      <h2>Daemon Tuning</h2>
+      <span class="card-chevron">▾</span>
     </div>
-    <span id="routine-status" style="font-size:0.72rem;color:var(--text-muted);display:block;margin-top:6px;"></span>
-  </div>
-
-  <!-- Daemon Tuning -->
-  <div class="card full-width">
-    <h2>Daemon Tuning</h2>
     <div class="tuning-tabs" id="tuning-tabs">
       <button class="tuning-tab active" data-mode="idle">Idle</button>
       <button class="tuning-tab" data-mode="annoying">Annoying</button>
@@ -721,9 +840,12 @@
     </div>
   </div>
 
-  <!-- Auto Modes -->
-  <div class="card full-width">
-    <h2>Auto Modes <span class="refresh-text" onclick="loadAutoModes()">↻</span></h2>
+  <div class="card full-width" data-card-id="auto-modes">
+    <div class="card-head">
+      <span class="drag-handle" title="Drag to reorder">⠿</span>
+      <h2>Auto Modes <span class="refresh-text" onclick="loadAutoModes()">↻</span></h2>
+      <span class="card-chevron">▾</span>
+    </div>
 
     <!-- Schema selector -->
     <div style="margin-bottom:10px; display:flex; gap:8px; align-items:center;">
@@ -821,8 +943,14 @@
     </div>
   </div>
 
+  </div>
+</section>
+
+<div style="max-width:1100px; text-align:right; margin-top:4px;">
+  <span class="refresh-text" onclick="resetLayout()" title="Restore default card order and expand everything">reset layout</span>
 </div>
 
+<script src="Sortable.min.js"></script>
 <script>
 const API = '';
 
@@ -962,14 +1090,18 @@ document.getElementById('mode-buttons').addEventListener('click', async (e) => {
   try {
     btn.disabled = true;
     if (mode === 'auto') {
-      // Activate via the auto-modes active schema
+      // Resume the last selected schema; with only one schema, use it.
       const cfg = await api('GET', '/nigel/config/auto-modes');
-      const active = cfg.active_schema;
+      const names = Object.keys(cfg.schemas || {});
+      let active = cfg.active_schema;
+      if (!(active && cfg.schemas[active]) && names.length === 1) active = names[0];
       if (active && cfg.schemas[active]) {
         await api('POST', '/nigel/config/auto-modes/activate?name=' + encodeURIComponent(active));
         refreshStatus();
+      } else if (names.length === 0) {
+        alert('No auto schemas exist yet. Create one in the Auto Modes card.');
       } else {
-        alert('No active auto schema configured. Create and activate one in the Auto Modes card.');
+        alert('Several auto schemas exist and none was used before. Pick one in the Auto Modes card.');
       }
     } else {
       await api('POST', `/nigel/mode?mode=${mode}`);
@@ -1832,6 +1964,7 @@ async function restartDaemon() {
 let _autoSchemas = {};
 let _availablePools = [];
 let _currentSchemaName = '';
+let _activeSchema = null;  // last selected schema — preserved across saves
 
 function $id(id) { return document.getElementById(id); }
 
@@ -1844,6 +1977,7 @@ async function loadAutoModes() {
     // Load schema config
     const cfg = await api('GET', '/nigel/config/auto-modes');
     _autoSchemas = cfg.schemas || {};
+    _activeSchema = cfg.active_schema || null;
 
     // Build schema selector
     const sel = $id('am-schema-select');
@@ -2007,7 +2141,7 @@ async function saveAutoSchema() {
   if (!name) { alert('Schema name is required'); return; }
 
   _autoSchemas[name] = schema;
-  const cfg = { schemas: _autoSchemas, active_schema: null };
+  const cfg = { schemas: _autoSchemas, active_schema: _activeSchema };
   try {
     await api('PUT', '/nigel/config/auto-modes', cfg);
     _currentSchemaName = name;
@@ -2027,7 +2161,8 @@ async function deleteAutoSchema() {
   if (!confirm(`Delete schema "${name}"?`)) return;
 
   delete _autoSchemas[name];
-  const cfg = { schemas: _autoSchemas, active_schema: null };
+  if (_activeSchema === name) _activeSchema = null;
+  const cfg = { schemas: _autoSchemas, active_schema: _activeSchema };
   try {
     await api('PUT', '/nigel/config/auto-modes', cfg);
     $id('am-editor').style.display = 'none';
@@ -2044,6 +2179,7 @@ async function activateAutoSchema() {
 
   // Save first
   _autoSchemas[name] = schema;
+  _activeSchema = name;
   await api('PUT', '/nigel/config/auto-modes', { schemas: _autoSchemas, active_schema: name });
 
   try {
@@ -2078,8 +2214,92 @@ async function testBlink() {
   }
 }
 
+// ── Layout: collapsible sections, collapsible + reorderable cards ──
+//
+// Order and collapse state live in localStorage only (per browser, so the
+// laptop and the iPad can each keep their own arrangement). If storage is
+// unavailable or corrupt the page just renders the default layout.
+
+const LAYOUT_KEY = 'nigel-ui-layout-v1';
+
+function loadLayoutState() {
+  try { return JSON.parse(localStorage.getItem(LAYOUT_KEY)) || {}; }
+  catch(e) { return {}; }
+}
+
+function saveLayoutState() {
+  const state = { order: {}, collapsedCards: [], collapsedSections: [] };
+  document.querySelectorAll('.ui-section').forEach(sec => {
+    const sid = sec.dataset.sectionId;
+    state.order[sid] = [...sec.querySelectorAll('.card')].map(c => c.dataset.cardId);
+    if (sec.classList.contains('collapsed')) state.collapsedSections.push(sid);
+  });
+  document.querySelectorAll('.card.collapsed').forEach(c =>
+    state.collapsedCards.push(c.dataset.cardId));
+  try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(state)); } catch(e) {}
+}
+
+function applyLayoutState() {
+  const state = loadLayoutState();
+  document.querySelectorAll('.ui-section').forEach(sec => {
+    const sid = sec.dataset.sectionId;
+    const saved = (state.order || {})[sid] || [];
+    const grid = sec.querySelector('.grid');
+    // Saved cards take their saved slot; cards unknown to the saved order
+    // (added since it was written) keep their relative default position at
+    // the end. Saved ids with no matching card are dropped by construction.
+    [...grid.querySelectorAll('.card')]
+      .map((el, i) => {
+        const idx = saved.indexOf(el.dataset.cardId);
+        return { el, key: idx >= 0 ? idx : saved.length + i };
+      })
+      .sort((a, b) => a.key - b.key)
+      .forEach(({ el }) => grid.appendChild(el));
+    if ((state.collapsedSections || []).includes(sid)) sec.classList.add('collapsed');
+  });
+  (state.collapsedCards || []).forEach(id => {
+    const el = document.querySelector(`.card[data-card-id="${id}"]`);
+    if (el) el.classList.add('collapsed');
+  });
+}
+
+function resetLayout() {
+  try { localStorage.removeItem(LAYOUT_KEY); } catch(e) {}
+  location.reload();
+}
+
+function initLayout() {
+  applyLayoutState();
+  document.querySelectorAll('.section-head').forEach(head => {
+    head.addEventListener('click', () => {
+      head.closest('.ui-section').classList.toggle('collapsed');
+      saveLayoutState();
+    });
+  });
+  document.querySelectorAll('.card-head').forEach(head => {
+    head.addEventListener('click', (e) => {
+      // Controls living in the title (e.g. the ↻ refresh spans) keep their
+      // own click; only bare header clicks toggle the card.
+      if (e.target.closest('button, a, input, select, .refresh-text, .drag-handle')) return;
+      head.closest('.card').classList.toggle('collapsed');
+      saveLayoutState();
+    });
+  });
+  if (window.Sortable) {
+    document.querySelectorAll('.ui-section .grid').forEach(grid => {
+      new Sortable(grid, {
+        handle: '.drag-handle',
+        draggable: '.card',
+        animation: 150,
+        onEnd: saveLayoutState,
+      });
+    });
+  }
+}
+
 // ── Init ──
 
+initLayout();
 refreshStatus();
 loadConfig();
 loadDaemonConfig();

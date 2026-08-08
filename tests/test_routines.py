@@ -419,3 +419,47 @@ class TestRunAutoRoutineFire:
         mgr = dm.DaemonManager(FakeAutoEsp32())
         _drive_one_routine_fire(mgr, routine)
         assert warmups == []
+
+
+# ── active_schema persistence (last-selected memory) ──
+
+
+class TestActiveSchemaMemory:
+    """active_schema means "last selected schema" — the Mode card's Auto
+    button resumes it, so leaving auto mode must not erase it."""
+
+    def test_stop_auto_leaves_active_schema_alone(self, monkeypatch):
+        from nigel_api import config as config_mod
+        from nigel_api import daemon_manager as dm
+
+        writes = []
+        monkeypatch.setattr(config_mod, "write_auto_modes", writes.append)
+        monkeypatch.setattr(
+            dm, "read_auto_modes",
+            lambda: SimpleNamespace(schemas={}, active_schema="chatty"))
+
+        mgr = dm.DaemonManager(FakeAutoEsp32())
+        asyncio.run(mgr.stop_auto())
+        assert writes == []
+
+    def test_start_auto_persists_selected_schema(self, monkeypatch):
+        from nigel_api import config as config_mod
+        from nigel_api import daemon_manager as dm
+
+        cfg = SimpleNamespace(schemas={"chatty": _auto_schema()},
+                              active_schema=None)
+        writes = []
+        monkeypatch.setattr(config_mod, "write_auto_modes", writes.append)
+        monkeypatch.setattr(config_mod, "read_auto_modes", lambda: cfg)
+        monkeypatch.setattr(dm, "read_auto_modes", lambda: cfg)
+
+        async def scenario():
+            mgr = dm.DaemonManager(FakeAutoEsp32())
+            await mgr.start_auto("chatty")
+            task = mgr._auto_task
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+        asyncio.run(scenario())
+        assert [w.active_schema for w in writes] == ["chatty"]

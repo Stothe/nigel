@@ -937,12 +937,9 @@ class DaemonManager:
             await self._cancel_task(self._auto_task, "Auto")
         self._auto_task = None
 
-        # Clear active schema
-        cfg = read_auto_modes()
-        if cfg.active_schema:
-            cfg.active_schema = None
-            from .config import write_auto_modes
-            write_auto_modes(cfg)
+        # active_schema stays set: it means "last selected schema", so the
+        # Mode card's Auto button can resume it. Whether auto is running is
+        # answered by auto_running (task liveness), never by config.
 
         await self._safe_cmd("motor1:stop:0")
         await self._safe_cmd("motor2:stop:0")

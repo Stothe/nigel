@@ -962,14 +962,18 @@ document.getElementById('mode-buttons').addEventListener('click', async (e) => {
   try {
     btn.disabled = true;
     if (mode === 'auto') {
-      // Activate via the auto-modes active schema
+      // Resume the last selected schema; with only one schema, use it.
       const cfg = await api('GET', '/nigel/config/auto-modes');
-      const active = cfg.active_schema;
+      const names = Object.keys(cfg.schemas || {});
+      let active = cfg.active_schema;
+      if (!(active && cfg.schemas[active]) && names.length === 1) active = names[0];
       if (active && cfg.schemas[active]) {
         await api('POST', '/nigel/config/auto-modes/activate?name=' + encodeURIComponent(active));
         refreshStatus();
+      } else if (names.length === 0) {
+        alert('No auto schemas exist yet. Create one in the Auto Modes card.');
       } else {
-        alert('No active auto schema configured. Create and activate one in the Auto Modes card.');
+        alert('Several auto schemas exist and none was used before. Pick one in the Auto Modes card.');
       }
     } else {
       await api('POST', `/nigel/mode?mode=${mode}`);
@@ -1832,6 +1836,7 @@ async function restartDaemon() {
 let _autoSchemas = {};
 let _availablePools = [];
 let _currentSchemaName = '';
+let _activeSchema = null;  // last selected schema — preserved across saves
 
 function $id(id) { return document.getElementById(id); }
 
@@ -1844,6 +1849,7 @@ async function loadAutoModes() {
     // Load schema config
     const cfg = await api('GET', '/nigel/config/auto-modes');
     _autoSchemas = cfg.schemas || {};
+    _activeSchema = cfg.active_schema || null;
 
     // Build schema selector
     const sel = $id('am-schema-select');
@@ -2007,7 +2013,7 @@ async function saveAutoSchema() {
   if (!name) { alert('Schema name is required'); return; }
 
   _autoSchemas[name] = schema;
-  const cfg = { schemas: _autoSchemas, active_schema: null };
+  const cfg = { schemas: _autoSchemas, active_schema: _activeSchema };
   try {
     await api('PUT', '/nigel/config/auto-modes', cfg);
     _currentSchemaName = name;
@@ -2027,7 +2033,8 @@ async function deleteAutoSchema() {
   if (!confirm(`Delete schema "${name}"?`)) return;
 
   delete _autoSchemas[name];
-  const cfg = { schemas: _autoSchemas, active_schema: null };
+  if (_activeSchema === name) _activeSchema = null;
+  const cfg = { schemas: _autoSchemas, active_schema: _activeSchema };
   try {
     await api('PUT', '/nigel/config/auto-modes', cfg);
     $id('am-editor').style.display = 'none';
@@ -2044,6 +2051,7 @@ async function activateAutoSchema() {
 
   // Save first
   _autoSchemas[name] = schema;
+  _activeSchema = name;
   await api('PUT', '/nigel/config/auto-modes', { schemas: _autoSchemas, active_schema: name });
 
   try {

@@ -269,3 +269,5 @@ Nigel has four behavior modes managed by `nigelctl`:
 
 Use `nigelctl`, `nigelctl menu`, or voice commands (go idle, annoying mode, wake up).
 
+<!-- TEST: Cursor cloud agent connectivity check 2026-09-25, safe to close without merging -->
+
